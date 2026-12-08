@@ -177,7 +177,7 @@ void apm_edit<idx_t>::narrow_to_members(string_map_t& map, direction_t dir) cons
 
 template <typename idx_t>
 template <cigar_mode_t mode, typename word_t>
-void apm_edit<idx_t>::locate_at_text_ends_model(const inp_t& P, inp_t& strings, std::vector<uint64_t>& beg,
+void apm_edit<idx_t>::locate_at_text_ends_model(const inp_t& P, std::vector<inp_t>& windows, uint64_t first_idx,
     std::vector<aprx_occ_t<mode>>& occ) const
 {
     const apm_costs_t& costs = *_params.costs;
@@ -190,10 +190,9 @@ void apm_edit<idx_t>::locate_at_text_ends_model(const inp_t& P, inp_t& strings, 
     auto add = [&](uint64_t pos, const inp_t& W) {
         auto [cost, len] = costs.align_prefix(W);
         if (cost > costs.bound()) return;
-        if constexpr (mode == CIGAR) occ.emplace_back(aprx_occ_t<CIGAR>{pos, len, cost, uint32_t(beg.size() - 1)});
+        if constexpr (mode == CIGAR) occ.emplace_back(aprx_occ_t<CIGAR>{pos, len, cost, uint32_t(first_idx + windows.size())});
         else                         occ.emplace_back(aprx_occ_t<NO_CIGAR>{pos, len, cost});
-        strings.insert(strings.end(), W.begin(), W.end());
-        beg.emplace_back(strings.size());
+        windows.emplace_back(W);
     };
 
     add(left_beg, left);
@@ -235,20 +234,30 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t>::locate_model(const inp_t& P, cons
         nodes = with_edit_distance_word(costs.max_errors(), [&]<typename word_t>() { return search_model<word_t>(P, scheme); });
     }
 
-    // the text strings of the contexts: strings[beg[x], beg[x + 1]) is the string of nodes[x]
-    inp_t strings, match;
-    std::vector<uint64_t> beg { 0 };
+    /* the cheapest valid alignment of P against a prefix of the text string of each context: [0..nodes.size()-1]
+       aligned[x] is the cost and the length of the alignment for the string of nodes[x]; the strings are decoded one
+       at a time in lexicographic order, which is the order of their suffix array intervals by starting position and
+       then by length, and the cells of the previous string in their longest common prefix are reused */
+    std::vector<std::pair<uint64_t, uint64_t>> aligned(nodes.size());
+    {
+        std::vector<uint32_t> order(nodes.size());
+        std::iota(order.begin(), order.end(), 0);
 
-    for (const node_t& node : nodes) {
-        decode_matched_string(P, node.last_piece_idx(), match);
-        strings.insert(strings.end(), match.begin(), match.end());
-        beg.emplace_back(strings.size());
+        std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
+            const uint64_t beg_x = std::get<0>(nodes[x].ctx.forward_sa_interval());
+            const uint64_t beg_y = std::get<0>(nodes[y].ctx.forward_sa_interval());
+            return beg_x != beg_y ? beg_x < beg_y : nodes[x].match_len() < nodes[y].match_len();
+        });
+
+        inp_t prev, cur;
+
+        for (uint32_t x : order) {
+            decode_matched_string(P, nodes[x].last_piece_idx(), cur);
+            const uint64_t lcp = std::mismatch(cur.begin(), cur.end(), prev.begin(), prev.end()).first - cur.begin();
+            aligned[x] = costs.align_reusing(cur, nullptr, lcp);
+            std::swap(prev, cur);
+        }
     }
-
-    /* the cheapest valid alignment of P against a prefix of each string: [0..nodes.size()-1] aligned[x] is the cost and
-       the length of the alignment for the string of nodes[x] */
-    std::vector<std::pair<uint64_t, uint64_t>> aligned;
-    costs.align_prefixes(strings, beg, aligned);
 
     // the contexts with a valid alignment; in CIGAR mode, each with its index in nodes in place of a CIGAR index
     std::vector<context_ref_t<mode>> ctxts;
@@ -266,11 +275,12 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t>::locate_model(const inp_t& P, cons
     auto collect = [&](const aprx_occ_t<mode>& o) { occ.emplace_back(o); };
     report_contexts<mode>(ctxts, collect);
     const uint64_t located = occ.size(); // the number of occurrences of the contexts (the ones at the text ends follow)
+    std::vector<inp_t> windows; // the windows at the text ends with an occurrence (see locate_at_text_ends_model)
 
     if (uniform) {
         if constexpr (can_decode_text_ends) {
             with_edit_distance_word(costs.max_errors(), [&]<typename word_t>() {
-                locate_at_text_ends_model<mode, word_t>(P, strings, beg, occ);
+                locate_at_text_ends_model<mode, word_t>(P, windows, nodes.size(), occ);
             });
         }
     }
@@ -298,15 +308,24 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t>::locate_model(const inp_t& P, cons
     else select_covering_occurrences<mode>(occ, 2 * costs.max_errors() + 1);
 
     if constexpr (mode == CIGAR) {
-        // [0..number of strings - 1] cigar_idx[x] is the index in cigars of the CIGAR of string x, or no_cigar
-        std::vector<uint32_t> cigar_idx(beg.size() - 1, no_cigar);
+        /* [0..nodes.size() + windows.size() - 1] cigar_idx[x] is the index in cigars of the CIGAR of the string of
+           nodes[x] (x < nodes.size()) or of the window x - nodes.size(), or no_cigar */
+        std::vector<uint32_t> cigar_idx(nodes.size() + windows.size(), no_cigar);
+        inp_t M;
 
         for (const aprx_occ_t<CIGAR>& o : occ) {
             uint32_t& cig = cigar_idx[o.cig_idx];
 
             if (cig == no_cigar) {
                 const uint64_t x = o.cig_idx;
-                costs.align_prefix(std::span(strings.data() + beg[x], beg[x + 1] - beg[x]), &cigars.emplace_back());
+
+                if (x < nodes.size()) {
+                    decode_matched_string(P, nodes[x].last_piece_idx(), M);
+                    costs.align_prefix(M, &cigars.emplace_back());
+                } else {
+                    costs.align_prefix(windows[x - nodes.size()], &cigars.emplace_back());
+                }
+
                 cig = uint32_t(cigars.size() - 1);
             }
 
@@ -520,17 +539,19 @@ void apm_edit<idx_t>::process_part(const model_entry_t& entry, const directional
     // [0..stack.size()-1] stack_restarted[y] = 1 <=> the matrices were restarted on the path of stack[y] (see restart)
     std::vector<uint8_t> stack_restarted;
 
-    // no further error: the part is matched by free symbols only (never by the separator of the sequences), each with
-    // the cost of its substitution (the cost bound is checked only with the dynamic program over the costs)
+    /* no further error: the part is matched by free symbols only (never by the separator of the sequences), each with
+       the cost of its substitution (the bounds on the cost and on the counters are checked only with the dynamic program
+       over the costs) */
     if (err_in == k_max) {
         // without members, the error count stays below the lower bound of the step
         if (err_in < k_min && root_list == no_list) return;
 
-        // an extension by a free symbol with the cost and the counters of its path
+        // an extension by a free symbol with the cost and the counters of its path (see model_entry_t)
         struct free_extension_t {
             search_context_t<LOCATE> ctx;
             uint16_t cost;
             uint64_t counters;
+            uint64_t min_counters;
         };
 
         // the current node with the cost and the counters of its path; a node with one extension is continued with it
@@ -538,16 +559,20 @@ void apm_edit<idx_t>::process_part(const model_entry_t& entry, const directional
         node_t node = std::move(start);
         uint16_t cost = entry.cost;
         uint64_t counters = entry.counters;
+        uint64_t min_counters = entry.min_counters;
         bool has_node = true;
 
-        // [0..stack.size()-1] path_costs[y] and path_counters[y] are the cost and the counters of the path of stack[y]
+        // [0..stack.size()-1] path_costs[y], path_counters[y] and path_min_counters[y] are the cost and the counters of
+        // the path of stack[y]
         std::vector<uint16_t> path_costs;
         std::vector<uint64_t> path_counters;
+        std::vector<uint64_t> path_min_counters;
 
         auto push = [&](free_extension_t&& ext) {
             stack.emplace_back(child_of(node, ext.ctx));
             path_costs.emplace_back(ext.cost);
             path_counters.emplace_back(ext.counters);
+            path_min_counters.emplace_back(ext.min_counters);
         };
 
         while (has_node || !stack.empty()) {
@@ -555,14 +580,21 @@ void apm_edit<idx_t>::process_part(const model_entry_t& entry, const directional
                 node = std::move(stack.back());
                 cost = path_costs.back();
                 counters = path_counters.back();
+                min_counters = path_min_counters.back();
                 stack.pop_back();
                 path_costs.pop_back();
                 path_counters.pop_back();
+                path_min_counters.pop_back();
             }
 
             has_node = false;
             if (node.match_len() > 0) append_last_symbol(node, part, dir);
-            if (node.match_len() == part.size()) { insert_cell(node, root_list, err_in, cost, counters, counters); continue; }
+
+            if (node.match_len() == part.size()) {
+                insert_cell(node, root_list, err_in, cost, counters, min_counters);
+                continue;
+            }
+
             uint64_t pos = part.pos(node.match_len());
             apm_dfs_children<free_extension_t> children;
 
@@ -571,11 +603,12 @@ void apm_edit<idx_t>::process_part(const model_entry_t& entry, const directional
                 uint64_t r = costs.rank(c);
                 const bool is_match = costs.matches(pos, r);
                 uint64_t next_cost = cost + (is_match ? 0 : costs.sub(pos, r));
-                if (band != nullptr && next_cost > costs.bound()) continue;
+                const uint64_t increment = is_match ? 0 : costs.sub_count(pos);
+                if (band != nullptr && (next_cost > costs.bound() || costs.exceeds(min_counters + increment))) continue;
                 auto [next_ctx, ok] = node.ctx.extend(c, dir);
                 if (!ok) continue;
                 children.add(free_extension_t{next_ctx, uint16_t(std::min<uint64_t>(next_cost, apm_forbidden)),
-                    counters + (is_match ? 0 : costs.sub_count(pos))}, push);
+                    counters + increment, min_counters + increment}, push);
             }
 
             if (!children.has_one()) continue;
@@ -584,6 +617,7 @@ void apm_edit<idx_t>::process_part(const model_entry_t& entry, const directional
             descend(node);
             cost = ext.cost;
             counters = ext.counters;
+            min_counters = ext.min_counters;
             has_node = true;
         }
 

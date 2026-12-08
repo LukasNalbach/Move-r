@@ -205,6 +205,9 @@ private:
     // the number of values of last_op_t
     static constexpr uint64_t num_last_ops = TRAIL + 1;
 
+    // a depth whose steps are below this share of the steps so far is negligible (see search_steps)
+    static constexpr double negligible_share = 1e-9;
+
     /* a slot of the groups of the edit distance at the depth t being computed (see for_each_counted_step): the groups
        with u positions of P, a number of errors and last operations are merged in slot
        ((u + k - t) * (k + 1) + errors) * num_last_ops + last, with the lane-wise minimum of their counters (see
@@ -329,13 +332,13 @@ private:
 
     /**
      * @brief computes A(t) of the search S depth by depth (see the class description) and calls step(b) for each depth
-     *        t, with b * sigma^t the steps at depth t (the A(t) strings); for the edit distance or with counters in the
-     *        error model, see for_each_counted_step
+     *        t, with b * sigma^t the steps at depth t (the A(t) strings), until step returns false; for the edit distance
+     *        or with counters in the error model, see for_each_counted_step
      * @param S the search
      * @param bounds [0..p] the bounds of the parts
      * @param mode the error bounds of the steps
      * @param from_root whether S matches its first part symbol by symbol (see starts_at_root)
-     * @param step the function called for each depth
+     * @param step the function called for each depth; returns whether the next depth is computed
      */
     template <typename step_fnc_t>
     void for_each_step(const search_t& S, const std::vector<uint64_t>& bounds, bounds_mode_t mode, bool from_root,

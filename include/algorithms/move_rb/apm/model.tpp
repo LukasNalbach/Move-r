@@ -704,37 +704,6 @@ std::pair<uint64_t, uint64_t> apm_costs_t::align_without_counters(const str_t& M
 }
 
 template <std::ranges::contiguous_range str_t>
-void apm_costs_t::align_prefixes(const str_t& strings, const std::vector<uint64_t>& beg,
-    std::vector<std::pair<uint64_t, uint64_t>>& out) const
-{
-    const auto* S = std::ranges::data(strings);
-    const uint64_t num = beg.size() - 1;
-    auto string = [&](uint64_t x) { return std::span(S + beg[x], beg[x + 1] - beg[x]); };
-    std::vector<uint32_t> order(num);
-    std::iota(order.begin(), order.end(), 0);
-
-    std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
-        auto a = string(x), b = string(y);
-        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
-    });
-
-    out.resize(num);
-
-    // the cells of the previous string in the longest common prefix of the two strings are reused
-    for (uint64_t y = 0; y < num; y++) {
-        auto M = string(order[y]);
-        uint64_t lcp = 0;
-
-        if (y > 0) {
-            auto L = string(order[y - 1]);
-            lcp = std::mismatch(M.begin(), M.end(), L.begin(), L.end()).first - M.begin();
-        }
-
-        out[order[y]] = align_reusing(M, nullptr, lcp);
-    }
-}
-
-template <std::ranges::contiguous_range str_t>
 std::pair<uint64_t, uint64_t> apm_costs_t::align_reusing(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse) const
 {
     if (_num_counters == 0) return align_without_counters(M, cigar, nullptr, reuse);

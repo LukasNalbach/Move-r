@@ -437,9 +437,11 @@ auto apm_edit<idx_t>::effective_intervals(const std::vector<context_ref_t<mode>>
     ivs.reserve(ctxts_sorted.size());
 
     /* the suffix array intervals are nested or disjoint: in a sweep over their starting and end positions, the open
-       intervals are kept on a stack, the innermost one on top; at each such position, the segment since the previous
-       position becomes an interval with the best open context (the fewest errors, the longest on ties) */
-    struct open_t {uint64_t end_excl; uint64_t len; uint64_t err; uint32_t cigar_idx;};
+       intervals are kept on a stack, the innermost one on top, each entry with the best context among it and the entries
+       below it (the fewest errors, the longest on ties, the lowest entry on equal ties); at each such position, the
+       segment since the previous position becomes an interval with the best context of the top entry, or extends the
+       previous interval if that one ends right before it with the same context */
+    struct open_t {uint64_t end_excl; uint64_t best_len; uint64_t best_err; uint32_t best_cigar_idx;};
     std::vector<open_t> open;
     uint64_t seg_beg = 0;
 
@@ -450,19 +452,34 @@ auto apm_edit<idx_t>::effective_intervals(const std::vector<context_ref_t<mode>>
         uint64_t pos = std::min(next_start, next_end);
 
         if (!open.empty() && seg_beg < pos) {
-            const open_t* best = &open.front();
+            const open_t& top = open.back();
 
-            for (const open_t& o : open)
-                if (o.err < best->err || (o.err == best->err && o.len > best->len)) best = &o;
-
-            ivs.emplace_back(occurrence_interval_t{seg_beg, pos - 1, uint32_t(best->len), uint32_t(best->err), best->cigar_idx});
+            if (!ivs.empty() && ivs.back().end() + 1 == seg_beg && ivs.back().len() == top.best_len
+                && ivs.back().err() == top.best_err && ivs.back().cigar_idx == top.best_cigar_idx) {
+                const occurrence_interval_t& last = ivs.back();
+                ivs.back() = occurrence_interval_t{last.beg(), pos - 1, last.len(), last.err(), last.cigar_idx};
+            } else {
+                ivs.emplace_back(occurrence_interval_t{seg_beg, pos - 1, uint32_t(top.best_len), uint32_t(top.best_err), top.best_cigar_idx});
+            }
         }
 
         while (!open.empty() && open.back().end_excl == pos) open.pop_back();
         while (i < ctxts_sorted.size() && std::get<0>(node_of<mode>(ctxts_sorted[i]).ctx.forward_sa_interval()) == pos) {
             const node_t& node = node_of<mode>(ctxts_sorted[i]);
             uint64_t end = std::get<1>(node.ctx.forward_sa_interval());
-            open.emplace_back(open_t{end + 1, node.match_len(), node.ctx.errors(), cigar_idx_of<mode>(ctxts_sorted[i])});
+            open_t entry{end + 1, node.match_len(), node.ctx.errors(), cigar_idx_of<mode>(ctxts_sorted[i])};
+
+            if (!open.empty()) {
+                const open_t& below = open.back();
+
+                if (below.best_err < entry.best_err || (below.best_err == entry.best_err && below.best_len >= entry.best_len)) {
+                    entry.best_len = below.best_len;
+                    entry.best_err = below.best_err;
+                    entry.best_cigar_idx = below.best_cigar_idx;
+                }
+            }
+
+            open.emplace_back(entry);
             i++;
         }
 

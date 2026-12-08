@@ -279,7 +279,7 @@ inline void apm_step_prediction::for_each_step(const search_t& S, const std::vec
             b_by_errors[0] = b_by_errors[0] * _match[i] / _sigma;
             double b = 0;
             for (double b_e : b_by_errors) b += b_e;
-            step(b);
+            if (!step(b)) return;
         }
 
         // the strings with fewer than S[j].k_min errors are dropped
@@ -341,7 +341,7 @@ inline void apm_step_prediction::for_each_counted_step(const search_t& S, const 
             if (g.u < U || order.trail[g.u] != no_trail) extended += g.counted;
         }
 
-        step(_edit ? extended_before : strings);
+        if (!step(_edit ? extended_before : strings)) return;
         extended_before = std::min(1.0, extended);
         // the strings with fewer errors than the lower bound at the end of a step are not extended
         std::erase_if(_groups, [&](const counted_t& g) { return g.last != TRAIL && g.errors < order.k_min[g.u]; });
@@ -356,11 +356,16 @@ inline double apm_step_prediction::search_steps(const search_t& S, const std::ve
     double power = 1; // sigma^t (at most the largest double)
     double steps = 0;
     uint64_t t = 0;
+    uint64_t negligible = 0; // the number of the last consecutive depths with negligible steps
 
+    // stops once k + 1 consecutive depths add less than negligible_share of the steps so far
     for_each_step(S, bounds, mode, from_root, [&](double b) {
         t++;
         if (power < std::numeric_limits<double>::max() / _sigma) power *= _sigma;
-        steps += occurring(b, t, power, double(occ), l);
+        const double at_depth = occurring(b, t, power, double(occ), l);
+        steps += at_depth;
+        negligible = at_depth < negligible_share * std::max(steps, 1.0) ? negligible + 1 : 0;
+        return negligible <= _scheme.k;
     });
 
     return steps;
@@ -515,6 +520,7 @@ inline double apm_step_prediction::part_steps(uint64_t i, uint64_t occ) const
         for (uint64_t s = 0; s < _scheme.S.size(); s++) {
             for_each_step(_scheme.S[s], bounds, mode, false, [&](double b) {
                 _part_strings[s].emplace_back(b);
+                return true;
             });
         }
     }

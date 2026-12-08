@@ -35,7 +35,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <ratio>
 #include <span>
 #include <stdexcept>
@@ -318,21 +317,6 @@ protected:
     uint16_t compute_uniform_cost() const;
 
     /**
-     * @brief computes align_prefix, reusing the cells of the dynamic program in the columns [0..reuse] of the previous
-     *        string
-     *
-     * The cells are kept in thread_local storage: with reuse > 0, the previous call of align_reusing on this thread
-     * must have been for this object and a string whose first reuse symbols are those of M (as align_prefixes calls
-     * it).
-     * @tparam str_t contiguous range type of M (one byte per symbol)
-     * @param M the text window
-     * @param cigar if not nullptr, the CIGAR of the alignment is written to it
-     * @param reuse the number of first symbols that M shares with the previous string (0: nothing is reused)
-     */
-    template <std::ranges::contiguous_range str_t>
-    std::pair<uint64_t, uint64_t> align_reusing(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse) const;
-
-    /**
      * @brief computes align_reusing without the bounds of the counters: one cost per cell and state of the dynamic
      *        program
      * @tparam str_t contiguous range type of M (one byte per symbol)
@@ -549,16 +533,19 @@ public:
     { return align_reusing(M, cigar, 0); }
 
     /**
-     * @brief computes align_prefix for several strings; they are aligned in lexicographic order, and for each string,
-     *        the cells of the dynamic program of the preceding string that lie in their longest common prefix are reused
-     * @tparam str_t contiguous range type of the strings (one byte per symbol)
-     * @param strings the concatenated strings: strings[beg[x], beg[x + 1]) is the x-th one
-     * @param beg the start of each string in strings, followed by the size of strings
-     * @param out (output) out[x] is align_prefix of the x-th string
+     * @brief computes align_prefix, reusing the cells of the dynamic program in the columns [0..reuse] of the previous
+     *        string
+     *
+     * The cells are kept in thread_local storage: with reuse > 0, the previous call of align_reusing on this thread
+     * must have been for this object and a string whose first reuse symbols are those of M (see locate_model, which
+     * aligns the strings of the contexts in lexicographic order).
+     * @tparam str_t contiguous range type of M (one byte per symbol)
+     * @param M the text window
+     * @param cigar if not nullptr, the CIGAR of the alignment is written to it
+     * @param reuse the number of first symbols that M shares with the previous string (0: nothing is reused)
      */
     template <std::ranges::contiguous_range str_t>
-    void align_prefixes(const str_t& strings, const std::vector<uint64_t>& beg,
-        std::vector<std::pair<uint64_t, uint64_t>>& out) const;
+    std::pair<uint64_t, uint64_t> align_reusing(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse) const;
 };
 
 /**

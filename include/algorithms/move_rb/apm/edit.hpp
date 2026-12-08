@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -837,12 +838,13 @@ protected:
      * @tparam mode whether the occurrences have a CIGAR index
      * @tparam word_t word type of the edit-distance matrix
      * @param P the pattern
-     * @param strings the strings of the occurrences (see locate_model); the windows are appended
-     * @param beg [0..number of strings] beg[x] is the start of string x in strings, beg.back() is strings.size()
-     * @param occ the occurrences; in CIGAR mode, the CIGAR index of an added one is the index of its window in strings
+     * @param windows the windows of the added occurrences; the window of each added occurrence is appended
+     * @param first_idx the CIGAR index of the first window (see locate_model)
+     * @param occ the occurrences; in CIGAR mode, the CIGAR index of an added one is first_idx plus the index of its
+     *        window in windows
      */
     template <cigar_mode_t mode, typename word_t>
-    void locate_at_text_ends_model(const inp_t& P, inp_t& strings, std::vector<uint64_t>& beg,
+    void locate_at_text_ends_model(const inp_t& P, std::vector<inp_t>& windows, uint64_t first_idx,
         std::vector<aprx_occ_t<mode>>& occ) const;
 
     /**
