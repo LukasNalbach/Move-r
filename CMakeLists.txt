@@ -32,7 +32,7 @@ endif()
 # are defined in external/string-utils/cmake/.
 option(MOVE_R_BUILD_MOVE_R_CLI     "Build the move-r command line tools" ${PROJECT_IS_TOP_LEVEL})
 option(MOVE_R_BUILD_MOVE_RB_CLI    "Build the move-rb command line tools" ${PROJECT_IS_TOP_LEVEL})
-option(MOVE_R_BUILD_TOOLS_CLI      "Build the shared command line tools (gen-patterns, gen-repetitive, print-data-structures)" ${PROJECT_IS_TOP_LEVEL})
+option(MOVE_R_BUILD_TOOLS_CLI      "Build the shared command line tools (gen-patterns, gen-repetitive-text, print-data-structures)" ${PROJECT_IS_TOP_LEVEL})
 option(MOVE_R_BUILD_TESTS "Build tests" OFF)
 
 # benchmarks
@@ -190,7 +190,7 @@ endif()
 
 if(MOVE_R_BUILD_TOOLS_CLI)
   # these tools use only the headers of Move-r (see move_r_headers)
-  foreach(tool gen-patterns gen-repetitive fasta-to-text)
+  foreach(tool gen-patterns gen-repetitive-text)
     string_utils_add_executable(${tool} cli/tools/${tool}.cpp "${CMAKE_BINARY_DIR}/cli/" move_r_headers)
   endforeach()
 
@@ -201,6 +201,11 @@ if(MOVE_R_BUILD_TOOLS_CLI)
 endif()
 
 ############################# internal benchmarks #############################
+
+# fasta-to-text writes the text that build indexes for a FASTA file, for benchmarks that read the text itself
+if(MOVE_R_BUILD_MOVE_R_BENCH OR MOVE_R_BUILD_MOVE_RB_BENCH)
+  string_utils_add_executable(fasta-to-text cli/tools/fasta-to-text.cpp "${CMAKE_BINARY_DIR}/bench/" move_r_headers)
+endif()
 
 if(MOVE_R_BUILD_MOVE_R_BENCH)
   move_r_add_bench(move-r-bench-ops bench/move-r-bench-ops/move-r-bench-ops.cpp

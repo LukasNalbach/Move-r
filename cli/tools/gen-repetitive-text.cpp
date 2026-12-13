@@ -25,8 +25,8 @@
  */
 
 /**
- * @file gen-repetitive.cpp
- * @brief the tool gen-repetitive: generates a repetitive text (see generate_repetitive_input)
+ * @file gen-repetitive-text.cpp
+ * @brief the tool gen-repetitive-text: generates a repetitive text (see generate_repetitive_input)
  */
 
 #include <cstdint>
@@ -51,7 +51,7 @@ constexpr uint64_t min_sigma = 2;
 // the largest alphabet size: all symbols fit in a byte
 constexpr uint64_t max_sigma = uint64_t { std::numeric_limits<uint8_t>::max() } + 1 - first_symbol;
 
-/** @brief the options of gen-repetitive */
+/** @brief the options of gen-repetitive-text */
 struct gen_repetitive_cli_t {
     // the parameters of the text (-kind, -n, -l, -b, -r, -seed)
     repetitive_params_t params { .kind = _repetitive_versioned, .size = uint64_t { 8 } << 20, .base_length = 65536,
@@ -74,7 +74,7 @@ std::string kind_names()
 }
 
 /**
- * @brief prints the help of gen-repetitive
+ * @brief prints the help of gen-repetitive-text
  * @param out the stream to print to
  */
 void print_help(std::ostream& out)
@@ -82,7 +82,7 @@ void print_help(std::ostream& out)
     const gen_repetitive_cli_t defaults;
     const repetitive_params_t& params = defaults.params;
     help_printer h(out);
-    h.intro("gen-repetitive: generates a repetitive text.", "gen-repetitive [options] <output_file>");
+    h.intro("gen-repetitive-text: generates a repetitive text.", "gen-repetitive-text [options] <output_file>");
     h.group("arguments");
     h.option("<output_file>", "", "the file the text is written to");
     h.group("what is computed");

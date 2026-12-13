@@ -84,7 +84,7 @@ fi
 # ---------- 2. text of the index (searched by sassy, the patterns are sampled from it) ----------
 if [ ! -s "$text" ]; then
     echo ">>> [$name] writing the text file for sassy" >&2
-    "$BUILD/cli/fasta-to-text" -o "$text" "$fasta"
+    "$BUILD/bench/fasta-to-text" -o "$text" "$fasta"
 else
     echo ">>> [$name] the text file already exists ($text)" >&2
 fi
