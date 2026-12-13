@@ -57,8 +57,7 @@
  * @param step step(s) processes the next step of the piece of s; returns false if the piece is finished
  */
 template <typename strand_t, typename start_fnc_t, typename step_fnc_t>
-void run_strands(uint64_t num_pieces, uint64_t num_threads, uint64_t num_strands, start_fnc_t start,
-    step_fnc_t step)
+void run_strands(uint64_t num_pieces, uint64_t num_threads, uint64_t num_strands, start_fnc_t start, step_fnc_t step)
 {
     if (num_strands == 1) {
         #pragma omp parallel for num_threads(num_threads) schedule(dynamic, 1)

@@ -56,8 +56,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <misc/index_cli.hpp>
-#include <misc/move_rb_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "bench_common.hpp"
@@ -74,7 +74,7 @@ double      target_seconds = default_target_seconds; // --time: total time in se
 
 std::string out_dir = ".";           // -o: directory of the pattern files
 std::string text_name;               // -n: name of the text in the file names (default: file name of the text)
-std::string scheme_str = "min_u";    // -s: search scheme (see search_scheme_of)
+std::string scheme_str = "default";  // -s: search scheme (see search_scheme_of)
 std::string forbidden;               // -x: symbols a pattern must not contain (e.g. a FASTA separator)
 bool gen_count = true;               // --only: generate the count pattern files
 bool gen_locate = true;              // --only: generate the locate pattern files
@@ -114,16 +114,14 @@ struct query_type_t {
     std::cout << "   -n <text_name>    text name used in the file names (default: basename of <input_file>)" << std::endl;
     std::cout << "   -x <chars>        characters a generated pattern must not contain (e.g. a FASTA separator or" << std::endl;
     std::cout << "                     the terminator); such patterns are skipped (default: none)" << std::endl;
-    std::cout << "   -k <list>         comma-separated list of error counts k (default: " << join_csv(default_error_counts)
-              << ")" << std::endl;
+    std::cout << "   -k <list>         comma-separated list of error counts k (default: " << join_csv(default_error_counts) << ")" << std::endl;
     std::cout << "   -m <list>         comma-separated list of pattern lengths (default: "
               << join_csv(default_pattern_lengths) << ")" << std::endl;
-    std::cout << "   -s <scheme>       search scheme: pigeon_hole, suffix_filter, min_u or 01 (default: min_u)" << std::endl;
+    std::cout << "   -s <scheme>       search scheme: default, balance, pigeon_hole, suffix_filter or 01 (default: default)" << std::endl;
     std::cout << "   --time <s>        target count/locate duration per pattern file, in seconds (default: "
               << default_target_seconds << "s)" << std::endl;
     std::cout << "   --only <op>       restrict to count or locate files: count, locate or both (default: both)" << std::endl;
-    std::cout << "   --min <N>         minimum number of patterns per file (default: " << default_min_patterns << ")"
-              << std::endl;
+    std::cout << "   --min <N>         minimum number of patterns per file (default: " << default_min_patterns << ")" << std::endl;
     std::cout << "   --seed <s>        seed for the random pattern positions (default: random)" << std::endl;
     std::cout << "   --timeout <s>     per-pattern query timeout in seconds; each query is run in a forked worker, which" << std::endl;
     std::cout << "                     is killed after the timeout, and the pattern is discarded (0 = off, default: "
@@ -188,7 +186,9 @@ void generate()
                     if (type.is_count) {
                         return index->count_hamming_dist(pat, scheme);
                     }
+
                     std::vector<aprx_occ_t<>> occ;
+
                     if (type.is_edit) {
                         index->locate(pat, scheme, EDIT_DISTANCE, occ);
                         ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
@@ -196,6 +196,7 @@ void generate()
                     } else {
                         index->locate(pat, scheme, HAMMING_DISTANCE, occ);
                     }
+
                     return occ.size();
                 };
 
@@ -222,14 +223,16 @@ void generate()
                     // the query timed out: discard the pattern; give up after max_consecutive_skips timeouts in a row
                     if (!r.has_value()) {
                         skipped++;
+
                         if (++consecutive_skips > max_consecutive_skips) {
                             std::cerr << "giving up on " << type.op << "-" << type.metric
-                                      << " k" << k << " m" << m << " after " << consecutive_skips
-                                      << " consecutive timeouts" << std::endl;
+                                      << " k" << k << " m" << m << " after " << consecutive_skips << " consecutive timeouts" << std::endl;
                             break;
                         }
+
                         continue;
                     }
+
                     consecutive_skips = 0;
 
                     total_occ += r->count;
@@ -241,8 +244,7 @@ void generate()
 
                 if (n < min_patterns) {
                     std::cerr << "warning: not enough patterns for " << type.op << "-" << type.metric
-                              << " k" << k << " m" << m << " completed within the timeout; "
-                              << "skipping" << std::endl;
+                              << " k" << k << " m" << m << " completed within the timeout; " << "skipping" << std::endl;
                     continue;
                 }
 
@@ -250,12 +252,10 @@ void generate()
                     type.op + "-" + type.metric + "-k" + std::to_string(k) + "-m" + std::to_string(m))).string();
                 write_pattern_file(fname, buffer, n, m, text_name, forbidden);
 
-                std::cout << type.op << "-" << type.metric << " k" << k << " m" << m
-                          << ": " << n << " patterns";
+                std::cout << type.op << "-" << type.metric << " k" << k << " m" << m << ": " << n << " patterns";
                 if (skipped > 0) std::cout << " (" << skipped << " skipped)";
                 std::cout << ", " << (total_ns / 1e9) << "s";
-                if (n > 0) std::cout << " (" << (total_ns / n) / 1e3 << " us/pattern, "
-                                     << (total_occ / n) << " occ/pattern)";
+                if (n > 0) std::cout << " (" << (total_ns / n) / 1e3 << " us/pattern, " << (total_occ / n) << " occ/pattern)";
                 std::cout << std::endl;
             }
         }
@@ -307,7 +307,7 @@ int main(int argc, char** argv)
     if (target_seconds <= 0) help("error: --time must be > 0");
     if (timeout_seconds < 0) help("error: --timeout must be >= 0");
     if (min_patterns < 1) min_patterns = 1;
-    if (!is_search_scheme_name(scheme_str)) help("error: -s must be pigeon_hole, suffix_filter, min_u or 01");
+    if (!is_search_scheme_name(scheme_str)) help("error: -s must be default, balance, pigeon_hole, suffix_filter or 01");
     if (!std::filesystem::exists(path_input_file)) help("error: <input_file> does not exist");
     if (text_name.empty()) text_name = std::filesystem::path(path_input_file).filename().string();
     if (!std::filesystem::is_directory(out_dir)) help("error: output directory '" + out_dir + "' does not exist");

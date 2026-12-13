@@ -42,8 +42,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#include <misc/index_cli.hpp>
-#include <misc/move_rb_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "../bench_ops.hpp"
@@ -263,8 +263,7 @@ const std::pair<uint64_t, context_type>* draw_extension(
 
 // returns the symbols of up to steps consecutive random extensions of ctx in direction dir (see draw_child)
 template <direction_t dir, typename context_type>
-std::vector<uint8_t> record_chain(context_type ctx, uint64_t steps, children_t<context_type>& children,
-    uint64_t& random_state)
+std::vector<uint8_t> record_chain(context_type ctx, uint64_t steps, children_t<context_type>& children, uint64_t& random_state)
 {
     std::vector<uint8_t> symbols;
 
@@ -495,6 +494,7 @@ locate_cell_t measure_locate(
                 if (++skipped >= samples.size()) break;
                 continue;
             }
+
             skipped = 0;
 
             result.calls++;

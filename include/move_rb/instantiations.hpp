@@ -58,7 +58,6 @@
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, build_byte_alphabet, __VA_ARGS__) \
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, build_integer_alphabet, __VA_ARGS__) \
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, build_sub_indexes, __VA_ARGS__) \
-    prefix template void move_rb<__VA_ARGS__>::take_distinct_substrings(); \
     prefix template void move_rb<__VA_ARGS__>::take_fasta_read_once(move_rb<__VA_ARGS__>::build_state_t&, \
         move_r_params&); \
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, load_forward_index, __VA_ARGS__) \
@@ -91,6 +90,10 @@
         const std::vector<uint8_t>&, const search_scheme_t&, distance_metric_t, \
         std::vector<aprx_occ_t<CIGAR>>&, apm_params_t) const; \
     prefix template uint64_t move_rb<__VA_ARGS__>::count_hamming_dist<uint8_t>( \
+        move_r_pattern_view<uint8_t>, const search_scheme_t&, apm_params_t) const; \
+    prefix template uint64_t move_rb<__VA_ARGS__>::count_edit_dist<uint8_t>( \
+        move_r_pattern_view<uint8_t>, const search_scheme_t&, apm_params_t) const; \
+    prefix template std::vector<uint64_t> move_rb<__VA_ARGS__>::count_edit_dist_histogram<uint8_t>( \
         move_r_pattern_view<uint8_t>, const search_scheme_t&, apm_params_t) const; \
     prefix template std::vector<uint64_t> \
         move_rb<__VA_ARGS__>::count_hamming_dist_histogram<uint8_t>( \

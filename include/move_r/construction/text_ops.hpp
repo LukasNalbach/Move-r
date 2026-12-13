@@ -299,8 +299,7 @@ MOVE_R_TEXT_OP_DISPATCH(move_r_reverse_text,
     (T, n, p))
 
 MOVE_R_TEXT_OP_DISPATCH(move_r_build_sa,
-    (move_r_input_view& T, uint40_t* SA, uint64_t n, uint64_t sigma, uint64_t fs, uint64_t p),
-    (T, SA, n, sigma, fs, p))
+    (move_r_input_view& T, uint40_t* SA, uint64_t n, uint64_t sigma, uint64_t fs, uint64_t p), (T, SA, n, sigma, fs, p))
 
 MOVE_R_TEXT_OP_DISPATCH(move_r_bwt_runs_from_sa,
     (move_r_input_view& T, const no_init_vector<uint40_t>& sa, const std::vector<uint64_t>& n_p,

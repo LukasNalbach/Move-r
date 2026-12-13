@@ -33,9 +33,9 @@
 #include <optional>
 #include <string>
 
-#include <misc/build_cli.hpp>
+#include <cli/build_cli.hpp>
 #include <misc/cli_help.hpp>
-#include <misc/move_r_cli.hpp>
+#include <cli/move_r_cli.hpp>
 #include <move_r/move_r.hpp>
 
 #include "modes.hpp"

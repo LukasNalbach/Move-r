@@ -40,7 +40,7 @@
 #include <string>
 #include <vector>
 
-#include <misc/apm.hpp>
+#include <move_rb/apm/query.hpp>
 #include <misc/hashing.hpp>
 
 // the seed of the generator the extension plans of a pattern set are drawn from (measurement setup: the value of

@@ -44,7 +44,7 @@
 
 #include <misc/cli_help.hpp>
 #include <misc/log_structures.hpp>
-#include <misc/move_r_cli.hpp>
+#include <cli/move_r_cli.hpp>
 #include <misc/parse.hpp>
 #include <move_data_structure/move_data_structure.hpp>
 #include <move_r/move_r.hpp>
@@ -181,10 +181,12 @@ double read_share(cli_arguments& args, const std::string& option)
     return value;
 }
 
-// the construction parameters of the indexes
+// the construction parameters of the indexes; their internal symbols keep the order of the input symbols
 move_r_params index_params()
 {
-    return { .num_threads = cli.num_threads, .a = cli.a, .rlz_max_reference_len = cli.rlz_max_reference_len };
+    move_r_params params { .num_threads = cli.num_threads, .a = cli.a, .rlz_max_reference_len = cli.rlz_max_reference_len };
+    params.reorder_alphabet = false;
+    return params;
 }
 
 // prints a line "<name> = <value>"

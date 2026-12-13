@@ -41,13 +41,13 @@
 
 #include <ips2ra.hpp>
 
-#include <misc/apm_query_cli.hpp>
+#include <move_rb/apm/query_cli.hpp>
 #include <misc/cli_help.hpp>
 #include <misc/fasta.hpp>
 #include <misc/files.hpp>
-#include <misc/index_cli.hpp>
-#include <misc/move_rb_cli.hpp>
-#include <misc/query_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_rb_cli.hpp>
+#include <cli/query_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "modes.hpp"
@@ -80,7 +80,7 @@ void print_help(std::ostream& out)
         h.intro("move-rb locate: locates the occurrences of patterns with at most k errors (Hamming or edit distance).",
             "move-rb locate [options] <index_file> [<patterns_file>]");
     } else {
-        h.intro("move-rb count: counts the occurrences of patterns with at most k errors (Hamming distance).",
+        h.intro("move-rb count: counts the occurrences of patterns with at most k errors (Hamming or edit distance).",
             "move-rb count [options] <index_file> [<patterns_file>]");
     }
 
@@ -112,6 +112,8 @@ void print_help(std::ostream& out)
     h.option("locate <pattern>", "", "the exact occurrences (sorted)");
     h.option("hamming-count <k> <pattern>", "", "the number of occurrences with at most k errors (Hamming distance)");
     h.option("hamming-locate <k> <pattern>", "", "the occurrences with at most k errors (Hamming distance)");
+    h.option("edit-count <k> <pattern>", "", "the number of occurrences with at most k errors (edit distance, k <= "
+        + std::to_string(max_edit_errors) + ") that edit-locate finds before it filters them by their positions");
     h.option("edit-locate <k> <pattern>", "", "the occurrences with at most k errors (edit distance, k <= "
         + std::to_string(max_edit_errors) + ")");
     h.option("limit <n>", "", "print at most n occurrences per query (0: all; default: "
@@ -120,8 +122,8 @@ void print_help(std::ostream& out)
     h.option("quit, exit", "", "leave the program");
     h.text("Each approximate occurrence is printed with its CIGAR and its alignment (the pattern above the matched "
         "text). For an index built in the FASTA mode, a position is printed as <sequence name>:<1-based "
-        "position in the sequence>. The approximate queries are answered with the search scheme "
-        + std::string(default_scheme_name) + "; <pattern> is the rest of the line and may contain spaces.");
+        "position in the sequence>. The approximate queries are answered with the default search scheme (-scheme "
+        + std::string(default_scheme_name) + "); <pattern> is the rest of the line and may contain spaces.");
 }
 
 /**
@@ -141,14 +143,14 @@ void read_option(cli_arguments& args, const std::string& option)
 
 // the commands of the interactive mode (besides 'limit <n>', 'quit' and 'exit', see run_interactive)
 constexpr std::string_view interactive_commands = "count <pattern>, locate <pattern>, hamming-count <k> <pattern>, "
-    "hamming-locate <k> <pattern>, edit-locate <k> <pattern>, help";
+    "hamming-locate <k> <pattern>, edit-count <k> <pattern>, edit-locate <k> <pattern>, help";
 
 // returns the description of the commands of the interactive mode
 std::string commands_description()
 {
     return "commands: " + std::string(interactive_commands) + " ('quit' exits, 'limit <n>' prints at most n "
-        "occurrences per pattern); the approximate queries are answered with the search scheme "
-        + std::string(default_scheme_name);
+        "occurrences per pattern); the approximate queries are answered with the default search scheme (-scheme "
+        + std::string(default_scheme_name) + ")";
 }
 
 /**
@@ -279,8 +281,7 @@ uint64_t exact_count(const move_rb<support>& index, const std::string& P)
 void print_answer_count(uint64_t count, std::chrono::steady_clock::time_point start)
 {
     const uint64_t time = time_diff_ns(start, now());
-    std::cout << format_number(count) << (count == 1 ? " occurrence" : " occurrences") << " (" << format_time(time)
-              << ")";
+    std::cout << format_number(count) << (count == 1 ? " occurrence" : " occurrences") << " (" << format_time(time) << ")";
 }
 
 /**
@@ -354,7 +355,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
     }
 
     // approximate queries: <command> <k> <pattern>
-    if (command == "hamming-count" || command == "hamming-locate" || command == "edit-locate") {
+    if (command == "hamming-count" || command == "hamming-locate" || command == "edit-count" || command == "edit-locate") {
         std::vector<std::string> words;
         std::string pattern;
 
@@ -367,18 +368,18 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
 
         try {
             max_errors = parse_integer_option("<k>", words[0], 0,
-                command == "edit-locate" ? max_edit_errors : max_scheme_errors);
+                command.starts_with("edit") ? max_edit_errors : max_scheme_errors);
         } catch (const usage_error& error) {
             std::cout << "error: " << error.what() << std::endl;
             return;
         }
 
-        if (command == "edit-locate" && !index.forward_index().byte_alphabet) {
+        if (command.starts_with("edit") && !index.forward_index().byte_alphabet) {
             std::cout << "error: the index " << edit_distance_needs_byte_alphabet << std::endl;
             return;
         }
 
-        const search_scheme_t scheme = min_u_scheme(max_errors);
+        const search_scheme_t scheme = default_scheme(max_errors);
 
         if (max_errors > 0 && !fits_search_scheme(pattern.size(), scheme)) {
             std::cout << "error: " << too_short_for_scheme("the pattern", pattern.size(), scheme) << std::endl;
@@ -387,8 +388,9 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
 
         auto start = now();
 
-        if (command == "hamming-count") {
-            print_answer_count(index.count_hamming_dist(pattern, scheme), start);
+        if (command == "hamming-count" || command == "edit-count") {
+            print_answer_count(command == "hamming-count" ? index.count_hamming_dist(pattern, scheme)
+                : index.count_edit_dist(pattern, scheme), start);
             std::cout << std::endl;
         } else if constexpr (can_locate) {
             // the occurrences with their CIGARs (see print_alignment)
@@ -410,8 +412,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
                 print_alignment(std::cout, pattern, cigars[o.cig_idx]);
             }
 
-            if (num_printed < occ.size()) std::cout << "   ... (" << format_number(occ.size() - num_printed) << " more)"
-                << std::endl;
+            if (num_printed < occ.size()) std::cout << "   ... (" << format_number(occ.size() - num_printed) << " more)" << std::endl;
         } else {
             std::cout << "error: this index cannot locate (it was built with -s count or locate-one)" << std::endl;
         }

@@ -34,7 +34,7 @@
 
 #include <misc/sort.hpp>
 
-#include <data_structures/blocked_positions.hpp>
+#include <data_structures/context_tables/increasing_positions.hpp>
 #include <data_structures/elias_fano_bit_vector.hpp>
 #include <data_structures/rank_select_set.hpp>
 
@@ -114,8 +114,7 @@ template <move_r_support support>
 void move_rb<support>::build_reverse_order(::context_tables::level_t& lvl,
     std::vector<uint64_t>& beg_R, std::vector<uint64_t>& width, const std::vector<uint64_t>& primary_keys,
     const std::vector<uint64_t>& secondary_keys, const no_init_vector<uint32_t>& parent_perm, uint64_t num_parents,
-    const std::vector<uint64_t>& packed_rev, no_init_vector<uint32_t>& perm, std::vector<uint64_t>& packed_rev_sorted,
-    uint64_t p) const
+    const std::vector<uint64_t>& packed_rev, no_init_vector<uint32_t>& perm, std::vector<uint64_t>& packed_rev_sorted, uint64_t p) const
 {
     const uint64_t num_entries = lvl.num_entries;
     auto& rev = lvl.orders[_reverse_order];
@@ -163,7 +162,7 @@ void move_rb<support>::build_reverse_order(::context_tables::level_t& lvl,
     beg_R_sorted.emplace_back(n);
     width = std::vector<uint64_t>();
 
-    rev.beg = blocked_positions(beg_R_sorted);
+    rev.beg = increasing_positions(beg_R_sorted);
     beg_R_sorted = std::vector<uint64_t>();
     rev.primary_keys = rank_select_set(keys_rev, sigma * num_parents + 1, p);
 
@@ -407,7 +406,7 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
             else fwd.secondary_keys = rank_select_set(secondary_keys, sigma * num_parents + 1, p);
         }
 
-        fwd.beg = blocked_positions(beg_vals);
+        fwd.beg = increasing_positions(beg_vals);
         beg_vals = std::vector<uint64_t>();
 
         // 4. the level in reverse order, i.e., sorted by the left limits of the intervals in the suffix array of T^R

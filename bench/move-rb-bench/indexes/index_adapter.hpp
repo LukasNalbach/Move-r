@@ -39,7 +39,7 @@
 #include <tuple>
 #include <vector>
 
-#include <misc/apm.hpp>
+#include <move_rb/apm/query.hpp>
 
 /**
  * @brief extracts the arity and argument types of a callable (e.g. a lambda)

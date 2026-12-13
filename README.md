@@ -1,12 +1,12 @@
-# move-r
+# Move-r
 
 This repository contains move-r, an optimized and parallelized r-index [1, 2], and its bi-directional variant move-rb
 [7] with approximate pattern matching, together with command-line tools, tests and benchmarks.
 
-- **move-r** (`move_r`) counts and locates the occurrences of a pattern, gives access to the BWT and the suffix
+- **Move-r** (`move_r`) counts and locates the occurrences of a pattern, gives access to the BWT and the suffix
   array and reconstructs the text. It locates with a move data structure for Phi_inv or with an RLZ of the
   differential suffix array (RLZSA [3, 4]). It works over byte alphabets and over integer alphabets.
-- **move-rb** (`move_rb`) extends a pattern on both sides. It counts and locates the occurrences of a pattern, finds
+- **Move-rb** (`move_rb`) extends a pattern on both sides. It counts and locates the occurrences of a pattern, finds
   the occurrences of a pattern with at most k errors (Hamming or edit distance, with search schemes [5, 6]) and lists
   the documents containing a pattern, locating with a move data structure for Phi_inv or with the RLZSA.
 
@@ -26,7 +26,7 @@ The standalone RLZSA and LZEndSA indexes of [3, 4] are part of earlier releases 
 ## Build
 
 Requirements: a C++20 compiler (GCC 13 or later, Clang 18 or later) on a 64-bit x86 CPU, CMake 3.21 or later,
-OpenMP, Intel TBB (`libtbb-dev`) and zlib (`libz-dev`). Tested on Ubuntu 24.04 with GCC 13.3.
+OpenMP and, for the benchmarks, zlib (`libz-dev`). Tested on Ubuntu 24.04 with GCC 13.3.
 
 ```shell
 git clone https://github.com/LukasNalbach/Move-r.git
@@ -59,6 +59,9 @@ Only with a benchmark option are the submodules of the indexes it compares with 
 | `MOVE_R_BUILD_TESTS` | `OFF` | build the tests |
 | `MOVE_R_USE_MALLOC_COUNT` | `ON` | measure the peak memory usage with malloc_count |
 | `MOVE_R_MARCH_NATIVE` | `ON` | compile with `-march=native` |
+| `MOVE_R_STATIC_RUNTIME` | `ON` | Linux: link libstdc++, libgcc, libatomic and the OpenMP runtime statically, if they are installed as static libraries |
+| `MOVE_R_STATIC_LIBC` | `OFF` | Linux: link the executables fully statically, also with the C library |
+| `MOVE_R_MARCH` | empty | without `MOVE_R_MARCH_NATIVE`: compile with `-march=<value>`, e.g. `x86-64-v2` or `x86-64-v3` for binaries that run on other CPUs (they check the CPU at start) |
 | `MOVE_R_ENABLE_LTO` | `OFF` | link-time optimization |
 | `MOVE_R_USE_CCACHE` | `ON` | use ccache, if it is installed |
 | `MOVE_R_FAST_TESTS` | `OFF` | compile the tests with `-O0` |
@@ -73,7 +76,7 @@ compiler comes with Xcode or the Command Line Tools, `xcode-select --install`):
 brew install cmake ninja libomp
 ```
 
-Then build as above. TBB and zlib are not needed on macOS (they are used by the benchmarks), and the benchmarks are only
+Then build as above. zlib is not needed on macOS (it is used by the benchmarks), and the benchmarks are only
 meant for Linux: leave `MOVE_R_BUILD_MOVE_R_BENCH` and `MOVE_R_BUILD_MOVE_RB_BENCH` off. CMake finds `libomp` in
 Homebrew or MacPorts, or in the prefix given with `-DOpenMP_ROOT=<prefix>`; see
 [string-utils](https://github.com/LukasNalbach/string-utils#macos) for the details and the differences from Linux.

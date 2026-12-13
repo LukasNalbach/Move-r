@@ -233,40 +233,19 @@ void move_r<support>::construction::build_index()
     build_mlf();
     if (spill_rlbwt) load_rlbwt();
 
-    if (rlbwt_from_pfp && reads_pfp_lcp_samples()) read_lcp_run_pfp();
+    if (rlbwt_from_pfp && has_mphi) read_lcp_run_pfp();
 
     if constexpr (!builds_SA_samples) {
-        // I_Phi_inv and LCP_run are read or built only to count the distinct substrings
-        if (params.counts_distinct_substrings) {
-            if (rlbwt_from_pfp) {
-                read_iphi_inv_pfp();
-            } else {
-                build_iphi_inv_from_sa();
-                build_plcp_run();
-            }
-
-            count_distinct_substrings();
-            I_Phi_inv.clear();
-        }
-
         build_SA_run_from_iphi_inv();
         build_data_structures_over_l_();
     } else {
-        if (rlbwt_from_pfp) {
-            read_iphi_inv_pfp();
-        } else if constexpr (support == _locate_one_bi) {
-            // SA_run is built from the suffix array, with I_Phi_inv only to count the distinct substrings
-            if (params.counts_distinct_substrings) build_iphi_inv_from_sa();
-            else build_sa_run_from_sa();
-        } else {
-            build_iphi_inv_from_sa();
-        }
+        if (rlbwt_from_pfp) read_iphi_inv_pfp();
+        else if constexpr (support == _locate_one_bi) build_sa_run_from_sa();
+        else build_iphi_inv_from_sa();
 
-        const bool counts = params.counts_distinct_substrings;
-        if ((has_mphi || counts) && !rlbwt_from_pfp) build_plcp_run();
-        // with has_mphi, sort_iphi counts the substrings from plcp_pair, which is sorted by text
-        counts_substrings = counts && has_mphi;
-        if (counts && !has_mphi) count_distinct_substrings();
+        if constexpr (has_mphi) {
+            if (!rlbwt_from_pfp) build_plcp_run();
+        }
 
         build_SA_run_from_iphi_inv();
 
@@ -276,6 +255,7 @@ void move_r<support>::construction::build_index()
             const bool spill_lf = spill && !has_mphi;
 
             build_data_structures_over_l_();
+
             if (spill_lf) {
                 store_data_structures_over_l_();
                 store_mlf();
@@ -360,8 +340,7 @@ void move_r<support>::construction::log_statistics()
 }
 
 template <move_r_support support>
-void move_r<support>::construction::end_grouped_phase(const std::string& message, uint64_t bytes, bool with_size, const std::string& mf_key,
-    bool logged)
+void move_r<support>::construction::end_grouped_phase(const std::string& message, uint64_t bytes, bool with_size, const std::string& mf_key, bool logged)
 {
     const uint64_t ns = time_diff_ns(time, now());
     log_phase_end_quiet(mf_key);

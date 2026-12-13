@@ -42,7 +42,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#include <misc/index_cli.hpp>
+#include <cli/index_cli.hpp>
 #include <move_r/move_r.hpp>
 
 #include "../bench_ops.hpp"
@@ -159,8 +159,7 @@ struct sample_t {
  * @return whether a symbol was drawn
  */
 template <typename index_t>
-bool draw_symbol(const index_t& index, context_t<index_t>& context, uint64_t& random_state,
-    uint64_t& symbol)
+bool draw_symbol(const index_t& index, context_t<index_t>& context, uint64_t& random_state, uint64_t& symbol)
 {
     auto [begin, end] = context.sa_interval();
     if (end < begin) return false;
@@ -412,8 +411,7 @@ grid_t benchmark(const index_t& index, const std::vector<uint64_t>& lengths, con
  * @return the results
  */
 template <typename index_t>
-access_grid_t benchmark_access(const index_t& index, const config_t& config, uint64_t queries,
-    uint64_t sa_budget_ns)
+access_grid_t benchmark_access(const index_t& index, const config_t& config, uint64_t queries, uint64_t sa_budget_ns)
 {
     access_grid_t grid;
     grid.has_sa = index_t::has_SA_access;

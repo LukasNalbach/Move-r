@@ -29,6 +29,7 @@
  * @brief the tool gen-patterns: writes random substrings of a file as patterns in the Pizza&Chili format
  */
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -36,6 +37,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <misc/cli_help.hpp>
 #include <misc/fasta.hpp>
@@ -45,6 +47,11 @@
 #include <misc/temp_files.hpp>
 
 namespace {
+
+// the number of bytes the window over the input file grows by (see fill_window)
+constexpr uint64_t window_bytes = 16 * 1024 * 1024;
+// the largest number of bytes of the patterns that are generated at once
+constexpr uint64_t group_bytes = uint64_t(1) << 30;
 
 /** @brief the options of gen-patterns */
 struct gen_patterns_cli_t {
@@ -96,6 +103,7 @@ int main(int argc, char** argv)
 
         while (args.at_option()) {
             const std::string s = args.next();
+
             if (s == "-seed") {
                 cli.seed = args.integer("-seed", 0, std::numeric_limits<uint32_t>::max());
             } else if (s == "-fasta") {
@@ -164,31 +172,76 @@ int main(int argc, char** argv)
         std::mt19937 random(seed);
         // the starting positions of the substrings of length <length>
         std::uniform_int_distribution<uint64_t> pos_distribution(0, input_size - cli.pattern_length);
-        std::string pattern;
-        resize_no_init(pattern, cli.pattern_length);
+        const uint64_t m = cli.pattern_length;
         phase_progress progress(true, cli.num_patterns);
+        uint64_t num_done = 0;
 
-        for (uint64_t i = 0; i < cli.num_patterns; i++) {
-            bool has_forbidden;
+        // the window [window_start, window_start + window.size()) of the input file, which is read forward
+        std::string window;
+        uint64_t window_start = 0;
 
-            // draw substrings until one contains no forbidden byte
-            do {
-                input_file.seekg(pos_distribution(random), std::ios::beg);
-                read_in_chunks(input_file, pattern.data(), cli.pattern_length);
-                has_forbidden = false;
+        // makes the window contain the substring of length m at p (with the positions p of a pass in increasing order)
+        auto fill_window = [&](uint64_t p) {
+            if (p >= window_start && p + m <= window_start + window.size()) return;
 
-                if (!cli.forbidden.empty() || cli.fasta) {
-                    for (char c : pattern) {
-                        if (is_forbidden[uint8_t(c)]) {
-                            has_forbidden = true;
-                            break;
-                        }
+            if (p >= window_start + window.size()) {
+                window.clear();
+                input_file.seekg(p, std::ios::beg);
+            } else {
+                window.erase(window.begin(), window.begin() + (p - window_start));
+            }
+
+            window_start = p;
+            const uint64_t kept = window.size();
+            const uint64_t len = std::min<uint64_t>(std::max(window_bytes, m), input_size - (window_start + kept));
+            resize_no_init(window, kept + len);
+            read_in_chunks(input_file, window.data() + kept, len);
+        };
+
+        // the patterns in groups of at most group_bytes bytes, each in passes over the file in the order of the positions
+        const uint64_t group_size = std::max<uint64_t>(1, group_bytes / m);
+
+        for (uint64_t first = 0; first < cli.num_patterns; first += group_size) {
+            const uint64_t num = std::min(group_size, cli.num_patterns - first);
+            std::vector<uint64_t> pos(num);
+            std::vector<uint64_t> todo(num);
+            std::string patterns;
+            resize_no_init(patterns, num * m);
+
+            for (uint64_t i = 0; i < num; i++) {
+                pos[i] = pos_distribution(random);
+                todo[i] = i;
+            }
+
+            // a pattern with a forbidden byte gets a new position and is read again in the next pass
+            while (!todo.empty()) {
+                std::sort(todo.begin(), todo.end(), [&](uint64_t a, uint64_t b) { return pos[a] < pos[b]; });
+                window.clear();
+                window_start = 0;
+                std::vector<uint64_t> again;
+
+                for (uint64_t i : todo) {
+                    fill_window(pos[i]);
+                    const char* pattern = window.data() + (pos[i] - window_start);
+                    bool has_forbidden = false;
+
+                    if (!cli.forbidden.empty() || cli.fasta) {
+                        for (uint64_t j = 0; j < m && !has_forbidden; j++) has_forbidden = is_forbidden[uint8_t(pattern[j])];
+                    }
+
+                    if (has_forbidden) {
+                        pos[i] = pos_distribution(random);
+                        again.push_back(i);
+                    } else {
+                        std::copy(pattern, pattern + m, patterns.data() + i * m);
+                        progress.at(num_done++);
                     }
                 }
-            } while (has_forbidden);
 
-            patterns_file.write(pattern.data(), cli.pattern_length);
-            progress.at(i);
+                todo = std::move(again);
+            }
+
+            patterns_file.write(patterns.data(), num * m);
         }
 
         progress.finish();

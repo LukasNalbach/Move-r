@@ -58,8 +58,8 @@
 #include "bench_common.hpp"
 #include "ext_query.hpp"
 #include "timeout_runner.hpp"
-#include <misc/index_cli.hpp>
-#include <misc/move_rb_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 // ############################# CONFIGURATION #############################
@@ -133,8 +133,7 @@ direct_ifstream index_file;
     std::cout << "   --time <s>        target query duration per pattern file, in seconds (default: "
               << default_target_seconds << "s)" << std::endl;
     std::cout << "   --only <op>       restrict to count or locate files: count, locate or both (default: both)" << std::endl;
-    std::cout << "   --min <N>         minimum number of patterns per file (default: " << default_min_patterns << ")"
-              << std::endl;
+    std::cout << "   --min <N>         minimum number of patterns per file (default: " << default_min_patterns << ")" << std::endl;
     std::cout << "   --timeout <s>     per-pattern query timeout in seconds; each query is run in a forked worker, which" << std::endl;
     std::cout << "                     is killed after the timeout, and the pattern is discarded (0 = off, default: "
               << default_timeout_seconds << ")" << std::endl;
@@ -179,6 +178,7 @@ void generate()
     for (const ext_op_t& op : ops) {
         for (uint64_t m : ms) {
             if (m < 1) continue;
+
             if (m + 1 >= text_size) {
                 std::cerr << "skipping " << op.op << " m" << m << ": pattern length >= text size" << std::endl;
                 continue;
@@ -201,6 +201,7 @@ void generate()
                     ext_locate<idx_t>(*index, pat, plan, [&](uint64_t){ occ++; });
                     return occ;
                 }
+
                 return ext_count<idx_t>(*index, pat, plan);
             };
 
@@ -247,13 +248,15 @@ void generate()
                 if (!r.has_value()) {
                     plan_rng = plan_rng_saved;
                     skipped++;
+
                     if (++consecutive_skips > max_consecutive_skips) {
-                        std::cerr << "giving up on " << op.op << " m" << m << " after " << consecutive_skips
-                                  << " consecutive timeouts" << std::endl;
+                        std::cerr << "giving up on " << op.op << " m" << m << " after " << consecutive_skips << " consecutive timeouts" << std::endl;
                         break;
                     }
+
                     continue;
                 }
+
                 consecutive_skips = 0;
 
                 total_occ += r->count;
@@ -276,8 +279,7 @@ void generate()
             std::cout << op.op << " m" << m << ": " << n << " patterns";
             if (skipped > 0) std::cout << " (" << skipped << " skipped)";
             std::cout << ", " << (total_ns / 1e9) << "s";
-            if (n > 0) std::cout << " (" << (total_ns / n) / 1e3 << " us/pattern, "
-                                 << (total_occ / n) << " occ/pattern)";
+            if (n > 0) std::cout << " (" << (total_ns / n) / 1e3 << " us/pattern, " << (total_occ / n) << " occ/pattern)";
             std::cout << std::endl;
         }
     }

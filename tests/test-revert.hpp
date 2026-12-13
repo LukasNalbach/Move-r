@@ -85,8 +85,7 @@ void compare_reverted_text(const text_t& reverted, uint64_t length, expected_t e
  * @param label the parameters of the index, appended to the failure messages
  */
 template <typename usym_t, typename expected_t, typename revert_t, typename revert_to_file_t>
-void verify_parallel_revert(uint64_t length, expected_t expected, revert_t revert, revert_to_file_t revert_to_file,
-    const std::string& label)
+void verify_parallel_revert(uint64_t length, expected_t expected, revert_t revert, revert_to_file_t revert_to_file, const std::string& label)
 {
     for (uint64_t p : revert_thread_counts) {
         for (uint64_t k : revert_strand_counts) {

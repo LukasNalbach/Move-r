@@ -274,8 +274,7 @@ public:
             prefix_sums[0] = 0;
             for (uint64_t k = 0; k < level_size; k++) prefix_sums[k + 1] = prefix_sums[k] + partitioned_weights[k];
             _weight_prefix_sums.emplace_back(elias_fano_bit_vector(
-                [&](uint64_t k) { return prefix_sums[k]; }, level_size + 1, prefix_sums[level_size] + 1,
-                num_threads));
+                [&](uint64_t k) { return prefix_sums[k]; }, level_size + 1, prefix_sums[level_size] + 1, num_threads));
 
             // the next level consists of the blocks of the children that are not leaves, in the same order
             next_blocks.clear();

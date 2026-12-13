@@ -142,6 +142,26 @@ std::vector<uint64_t> move_rb<support>::count_hamming_dist_histogram(
     }
 
 template <move_r_support support>
+template <typename sym_t>
+uint64_t move_rb<support>::count_edit_dist(
+    move_r_pattern_view<sym_t> P, const search_scheme_t& scheme, apm_params_t params) const
+    {
+        std::vector<uint8_t> P_(P.begin(), P.end());
+
+        return apm_edit<move_rb, COUNT>{*this, params}.count(P_, scheme);
+    }
+
+template <move_r_support support>
+template <typename sym_t>
+std::vector<uint64_t> move_rb<support>::count_edit_dist_histogram(
+    move_r_pattern_view<sym_t> P, const search_scheme_t& scheme, apm_params_t params) const
+    {
+        std::vector<uint8_t> P_(P.begin(), P.end());
+
+        return apm_edit<move_rb, COUNT>{*this, params}.count_histogram(P_, scheme);
+    }
+
+template <move_r_support support>
 template <cigar_mode_t mode>
 std::vector<cigar_t<uint8_t>> move_rb<support>::locate_apm(
     const std::vector<uint8_t>& P, const search_scheme_t& scheme, distance_metric_t dist_metr,
@@ -154,7 +174,7 @@ std::vector<cigar_t<uint8_t>> move_rb<support>::locate_apm(
         if (dist_metr == HAMMING_DISTANCE)
             return apm_hamming<move_rb>{*this, params}.template locate<mode>(P, scheme, collect);
 
-        return apm_edit<move_rb>{*this, params}.template locate<mode>(P, scheme, collect);
+        return apm_edit<move_rb, LOCATE>{*this, params}.template locate<mode>(P, scheme, collect);
     }
 
 #endif // MOVE_R_MOVE_RB_QUERIES_TPP

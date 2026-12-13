@@ -29,7 +29,7 @@
  * @brief the command-line tool move-rb: runs the mode named by the first argument
  */
 
-#include <misc/cli_modes.hpp>
+#include <cli/cli_modes.hpp>
 
 #include "modes.hpp"
 

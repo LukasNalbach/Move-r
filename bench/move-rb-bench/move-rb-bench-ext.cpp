@@ -34,8 +34,8 @@
 #include "bench_common.hpp"
 #include "ext_query.hpp"
 #include "indexes/br_index_adapter.hpp"
-#include <misc/index_cli.hpp>
-#include <misc/pattern_reader.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/pattern_reader.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include <algorithm>
@@ -91,11 +91,8 @@ inline void print_result(
     const std::string& time_key, uint64_t time_value, const mem_stats_t& mem = {})
 {
     std::cout << algo << " | exact "
-              << (time_key == "time_count" ? "count" : "locate")
-              << " | m=" << pattern_length
-              << ": " << format_time(
-                    num_patterns == 0 ? 0 : time_value / num_patterns)
-              << "/query"
+              << (time_key == "time_count" ? "count" : "locate") << " | m=" << pattern_length << ": " << format_time(
+                    num_patterns == 0 ? 0 : time_value / num_patterns) << "/query"
               << " (" << num_occurrences << " occurrences)" << std::endl;
 
     write_result_line(algo, text, n, "exact", false, "none", pattern_length, num_patterns, 0, num_occurrences,
@@ -395,7 +392,6 @@ int main(int argc, char** argv)
     });
 
     std::cerr << "found " << cfg.jobs.size() << " pattern file(s) for text '" << cfg.text_name << "'" << std::endl;
-
     if (!cfg.br_index_path.empty()) run_guarded("br-index", measure_br_index, cfg);
     if (!cfg.columba_rlc_path.empty() || !cfg.columba_path.empty()) run_guarded("columba (native)", measure_columba_native, cfg);
     if (!cfg.move_rb_move_path.empty()) run_guarded("move_rb (move)", measure_move_rb_move, cfg);

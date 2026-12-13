@@ -38,7 +38,7 @@
 #include "../ext_query.hpp"
 
 #include <algorithm>
-#include <misc/search_schemes.hpp> // min_u_scheme
+#include <move_rb/apm/schemes/default_scheme.hpp> // default_scheme
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -98,7 +98,7 @@ uint64_t cn_locate_apm(void* handle, const char* pat, uint64_t m, int32_t metric
     columba_native* native = static_cast<columba_native*>(handle);
     columba_apm_adapter adapter(native->get_index());
     std::string P(pat, pat + m);
-    const search_scheme_t scheme = min_u_scheme((uint8_t) k);
+    const search_scheme_t scheme = default_scheme((uint16_t) k);
 
     std::vector<aprx_occ_t<>> occ;
 
@@ -119,7 +119,7 @@ uint64_t cn_count_apm(void* handle, const char* pat, uint64_t m, int32_t k)
     columba_native* native = static_cast<columba_native*>(handle);
     columba_apm_adapter adapter(native->get_index());
     std::string P(pat, pat + m);
-    const search_scheme_t scheme = min_u_scheme((uint8_t) k);
+    const search_scheme_t scheme = default_scheme((uint16_t) k);
     return static_cast<uint64_t>(adapter.count_hamming_dist(P, scheme));
 }
 

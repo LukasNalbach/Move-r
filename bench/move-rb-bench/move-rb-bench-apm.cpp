@@ -36,8 +36,8 @@
 #include "indexes/columba_capi.hpp"
 #include "indexes/sassy_capi.hpp"
 #include <cstdlib>
-#include <misc/index_cli.hpp>
-#include <misc/pattern_reader.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/pattern_reader.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include <algorithm>
@@ -99,7 +99,7 @@ struct bench_config_t : bench_options_t {
     std::vector<bench_job_t> jobs; // the pattern files to measure
 
     // -s: the name of a built-in search scheme (see search_scheme_of) or the path of a search-scheme file
-    std::string scheme = "min_u";
+    std::string scheme = "default";
     bool scheme_from_file = false; // true <=> scheme is a file; then file_scheme is the parsed scheme (k is fixed)
     search_scheme_t file_scheme; // the scheme parsed from the file (only if scheme_from_file)
 
@@ -121,12 +121,8 @@ struct bench_config_t : bench_options_t {
 
     std::vector<int64_t> k_filter; // --k: if not empty, only the pattern files with these k are measured
 
-    // --partitioning / --no-seed: partitioning of a pattern into the parts of the search scheme and whether a search
-    // starts with the exact match of its first part (see apm_params_t)
+    // --no-seed: whether a search starts with the exact match of its first part (see apm_params_t)
     apm_params_t apm_params;
-
-    // --partitioning all: measure each pattern file with each variant of apm_variants()
-    bool partitioning_sweep = false;
 
     // --best: measure all-best mapping (see locate_best); k from the file name is the maximum number of errors
     bool best_mode = false;
@@ -167,14 +163,10 @@ inline void print_result(
     const mem_stats_t& mem = {}, const char* extra_key = nullptr, uint64_t extra_value = 0)
 {
     std::cout << algo << " | " << dist_metr
-              << " | " << (time_key == "time_count" ? "count" : "locate")
-              << (cigar ? "+CIGAR" : "")
-              << " | k=" << max_mismatches
-              << ", m=" << pattern_length
-              << ": " << format_time(
-                    num_patterns == 0 ? 0 : time_value / num_patterns)
-              << "/query"
-              << " (" << num_occurrences << " occurrences)" << std::endl;
+        << " | " << (time_key == "time_count" ? "count" : "locate") << (cigar ? "+CIGAR" : "")
+        << " | k=" << max_mismatches << ", m=" << pattern_length
+        << ": " << format_time(num_patterns == 0 ? 0 : time_value / num_patterns) << "/query"
+        << " (" << num_occurrences << " occurrences)" << std::endl;
 
     write_result_line(algo, text, n, dist_metr, cigar, search_scheme, pattern_length, num_patterns, max_mismatches,
         num_occurrences, mem, extra_key, extra_value, time_key, time_value);
@@ -193,8 +185,7 @@ inline bool read_job_patterns(const bench_config_t& cfg, const bench_job_t& job,
     if (!read_pattern_file(job.path, cfg.max_patterns, patterns, m)) return false;
 
     if (m < scheme.p) {
-        std::cerr << "warning: pattern length " << m << " < number of parts in the search scheme; "
-                  << "skipping " << job.path << std::endl;
+        std::cerr << "warning: pattern length " << m << " < number of parts in the search scheme; " << "skipping " << job.path << std::endl;
         return false;
     }
 
@@ -334,26 +325,8 @@ void run_locate_cigar(idx_t& index, uint64_t n, const bench_config_t& cfg, const
         distance_metric_t dm) { idx.template locate<CIGAR>(P, s, dm, [](aprx_occ_t<CIGAR>){}); }) {
         run_locate<idx_t, CIGAR>(index, n, cfg, job, scheme, dist_metr, index_name);
     } else {
-        std::cerr << "note: " << index_name << " cannot produce CIGARs; skipping its CIGAR locate for "
-                  << job.path << std::endl;
+        std::cerr << "note: " << index_name << " cannot produce CIGARs; skipping its CIGAR locate for " << job.path << std::endl;
     }
-}
-
-/**
- * @brief returns the query parameters each pattern file is measured with: cfg.apm_params, or with --partitioning all
- *        uniform partitioning without seeding, uniform, dynamic and optimized partitioning
- * @return (suffix of the algo name, parameters) per variant; the suffix is empty without --partitioning all
- */
-inline std::vector<std::pair<std::string, apm_params_t>> apm_variants(const bench_config_t& cfg)
-{
-    if (!cfg.partitioning_sweep) return {{ "", cfg.apm_params }};
-
-    return {
-        { "_uniform_noseed", apm_params_t { _partition_uniform, false } },
-        { "_uniform",        apm_params_t { _partition_uniform, true  } },
-        { "_dynamic",        apm_params_t { _partition_dynamic, true  } },
-        { "_optimized",      apm_params_t { _partition_optimized, true } }
-    };
 }
 
 /**
@@ -371,8 +344,7 @@ void measure_all_jobs(idx_t& index, uint64_t n, const bench_config_t& cfg, const
         if (job.metric == EDIT_DISTANCE && !do_edit) continue;
 
         if (job.metric == EDIT_DISTANCE && job.k > max_edit_errors) {
-            std::cerr << "warning: k = " << job.k << " > " << max_edit_errors
-                      << " is not supported for edit distance; skipping " << job.path << std::endl;
+            std::cerr << "warning: k = " << job.k << " > " << max_edit_errors << " is not supported for edit distance; skipping " << job.path << std::endl;
             continue;
         }
 
@@ -384,17 +356,11 @@ void measure_all_jobs(idx_t& index, uint64_t n, const bench_config_t& cfg, const
         search_scheme_t scheme = make_scheme(cfg, job.k);
         std::cerr << "measuring " << index_name << " on " << job.path << " ..." << std::endl;
 
-        for (const auto& [suffix, params] : apm_variants(cfg)) {
-            bench_config_t cfg_var = cfg;
-            cfg_var.apm_params = params;
-            const std::string name = index_name + suffix;
-
-            if (job.op == OP_COUNT) {
-                run_count<idx_t>(index, n, cfg_var, job, scheme, name);
-            } else {
-                if (cfg_var.locate_plain()) run_locate<idx_t>(index, n, cfg_var, job, scheme, job.metric, name);
-                if (cfg_var.locate_cigar()) run_locate_cigar<idx_t>(index, n, cfg_var, job, scheme, job.metric, name);
-            }
+        if (job.op == OP_COUNT) {
+            run_count<idx_t>(index, n, cfg, job, scheme, index_name);
+        } else {
+            if (cfg.locate_plain()) run_locate<idx_t>(index, n, cfg, job, scheme, job.metric, index_name);
+            if (cfg.locate_cigar()) run_locate_cigar<idx_t>(index, n, cfg, job, scheme, job.metric, index_name);
         }
     }
 }
@@ -440,13 +406,12 @@ void replay(const bench_config_t& cfg, const bench_job_t& job, uint64_t num_patt
 static constexpr int64_t max_k_columba_scheme_of_cli = 7;
 
 /**
- * @brief returns the name of columba's search scheme for a search scheme of move_rb: minU for min_u, pigeon for
- *        pigeon_hole, 01*0 for 01, else minU
+ * @brief returns the name of columba's search scheme for a search scheme of move_rb: pigeon for pigeon_hole, 01*0 for
+ *        01, else minU
  * @param mr_scheme name of the search scheme of move_rb
  */
 inline std::string columba_scheme_name(const std::string& mr_scheme)
 {
-    if (mr_scheme == "min_u")       return "minU";
     if (mr_scheme == "pigeon_hole") return "pigeon";
     if (mr_scheme == "01")          return "01*0";
     return "minU";
@@ -466,18 +431,18 @@ void measure_columba_api(const columba_api_t& api, const bench_config_t& cfg, co
     const std::string scheme_str = columba_scheme_name(cfg.scheme);
     const std::string flavor = api.flavor;
     std::cerr << "loading the " << flavor << " (native) index from " << base << " ..." << std::endl;
-
     void* handle = nullptr;
     auto load_time = now();
     log_phase_start(true, load_time, "loading the " + flavor + " index");
     load_measured([&]{ handle = api.load(base.c_str(), scheme_str.c_str()); });
     log_phase_end(true, load_time);
+
     if (handle == nullptr) {
         std::cerr << "warning: skipping " << flavor << " (index files not found at " << base << ")" << std::endl;
         return;
     }
-    const uint64_t n = api.input_size(handle);
 
+    const uint64_t n = api.input_size(handle);
     const bool do_ham  = cfg.metric == "all" || cfg.metric == "hamming";
     const bool do_edit = cfg.metric == "all" || cfg.metric == "edit";
 
@@ -489,11 +454,12 @@ void measure_columba_api(const columba_api_t& api, const bench_config_t& cfg, co
             // count is measured only with the algorithm of move_rb, and only for the hamming distance
             if (!cfg.run_non_native()) continue;
             if (job.metric != HAMMING_DISTANCE) continue;
+
             if (job.k > api.max_k_hamming) {
-                std::cerr << "warning: k=" << job.k << " > " << api.max_k_hamming << " unsupported by columba; skipping "
-                          << job.path << std::endl;
+                std::cerr << "warning: k=" << job.k << " > " << api.max_k_hamming << " unsupported by columba; skipping " << job.path << std::endl;
                 continue;
             }
+
             std::vector<std::string> patterns; uint64_t m;
             std::cerr << "measuring " << flavor << " (apm count) on " << job.path << " ..." << std::endl;
             if (!read_pattern_file(job.path, cfg.max_patterns, patterns, m)) continue;
@@ -511,9 +477,9 @@ void measure_columba_api(const columba_api_t& api, const bench_config_t& cfg, co
         if (job.op != OP_LOCATE) continue;
         const bool is_edit = job.metric == EDIT_DISTANCE;
         const int32_t k_limit = is_edit ? api.max_k_edit : api.max_k_hamming;
+
         if (job.k > k_limit) {
-            std::cerr << "warning: k=" << job.k << " > " << k_limit << " unsupported by columba; skipping "
-                      << job.path << std::endl;
+            std::cerr << "warning: k=" << job.k << " > " << k_limit << " unsupported by columba; skipping " << job.path << std::endl;
             continue;
         }
 
@@ -718,8 +684,8 @@ void measure_move_rb_rlzsa(const bench_config_t& cfg)
     std::cout << "               each is measured only if its path is given below. The pattern sets are generated" << std::endl;
     std::cout << "               by move-rb-gen-apm-queries." << std::endl << std::endl;
     std::cout << "usage: move-rb-bench-apm [...] <index flags...> <text_name> <patterns_path>" << std::endl;
-    std::cout << "   -s <scheme>          search scheme to use (default: min_u): one of" << std::endl;
-    std::cout << "                        pigeon_hole, suffix_filter, min_u, 01, or a path to a search-scheme file." << std::endl;
+    std::cout << "   -s <scheme>          search scheme to use (default: default): one of" << std::endl;
+    std::cout << "                        default, balance, pigeon_hole, suffix_filter, 01, or a path to a search-scheme file." << std::endl;
     std::cout << "                        With a built-in scheme, the number of errors k is read from each pattern" << std::endl;
     std::cout << "                        file name; with a scheme file, k is read from the scheme file." << std::endl;
     std::cout << "   --metric <metric>    (optional) run only one distance metric: all|hamming|edit (default: all)" << std::endl;
@@ -731,11 +697,8 @@ void measure_move_rb_rlzsa(const bench_config_t& cfg)
     std::cout << "   --only <op>          (optional) measure only count or locate files: count, locate or both (default: both)" << std::endl;
     std::cout << "   --k <list>           (optional) measure only pattern files with these error counts k (comma-separated)" << std::endl;
     std::cout << "   --m <list>           (optional) measure only pattern files with these pattern lengths m (comma-separated)" << std::endl;
-    std::cout << "   --partitioning <s>   (optional) strategy for partitioning a pattern into the parts of the search" << std::endl;
-    std::cout << "                        scheme: uniform|dynamic|optimized|all (default: optimized). With all, uniform" << std::endl;
-    std::cout << "                        without seeding (see --no-seed), uniform, dynamic and optimized are measured." << std::endl;
     std::cout << "   --no-seed            (optional) match the first part of each search symbol by symbol (default: start" << std::endl;
-    std::cout << "                        with the exact match of the first part computed by the partitioning)" << std::endl;
+    std::cout << "                        with the exact match of the first part)" << std::endl;
     std::cout << "   --best               (optional) measure all-best mapping: locate with 0, 1, 2, ... errors until an" << std::endl;
     std::cout << "                        occurrence is found (at most k errors, with k from the pattern file name)" << std::endl;
     std::cout << "   --strata <N>         (optional) with --best, report the occurrences with at most N errors more" << std::endl;
@@ -786,7 +749,7 @@ void resolve_scheme(bench_config_t& cfg)
     if (is_search_scheme_name(cfg.scheme)) return;
 
     if (!std::filesystem::exists(cfg.scheme)) {
-        help("error: -s must be pigeon_hole, suffix_filter, min_u, 01 or a path to a search-scheme file");
+        help("error: -s must be default, balance, pigeon_hole, suffix_filter, 01 or a path to a search-scheme file");
     }
 
     uint64_t size = std::filesystem::file_size(cfg.scheme);
@@ -876,14 +839,6 @@ int main(int argc, char** argv)
             } else {
                 cfg.cigar_mode = CIGAR_BOTH;
             }
-        } else if (opt == "--partitioning") {
-            if (arg_idx >= argc) help("error: missing strategy after --partitioning");
-            std::string a = argv[arg_idx++];
-            if      (a == "uniform") cfg.apm_params.partitioning = _partition_uniform;
-            else if (a == "dynamic") cfg.apm_params.partitioning = _partition_dynamic;
-            else if (a == "optimized") cfg.apm_params.partitioning = _partition_optimized;
-            else if (a == "all")     cfg.partitioning_sweep = true;
-            else help("error: --partitioning must be uniform, dynamic, optimized or all");
         } else if (opt == "--no-seed") {
             cfg.apm_params.start_at_part_contexts = false;
         } else if (opt == "--best") {
@@ -943,6 +898,7 @@ int main(int argc, char** argv)
     for (const auto& entry : std::filesystem::directory_iterator(cfg.patterns_path)) {
         if (!entry.is_regular_file()) continue;
         bench_job_t job;
+
         if (parse_pattern_file_name(entry.path().filename().string(), cfg.text_name, entry.path().string(), job)) {
             const bool op_ok = job.op == OP_COUNT ? cfg.do_count : cfg.do_locate;
             if (op_ok && in_filter(cfg.k_filter, job.k) && in_filter(cfg.m_filter, job.m)) cfg.jobs.emplace_back(job);

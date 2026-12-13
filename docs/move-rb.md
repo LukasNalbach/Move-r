@@ -223,17 +223,25 @@ int main()
 ## Approximate pattern matching
 
 The occurrences of P with at most k errors under the Hamming distance (substitutions) or the edit distance
-(substitutions, insertions and deletions) are found with a search scheme (header `misc/search_schemes.hpp`): P is
-split into parts, which are searched in several orders. The built-in schemes for k errors are
-`pigeon_hole_scheme(k)`, `suffix_filter_scheme(k)`, `zero_one_scheme(k)` and `min_u_scheme(k)` (usually the fastest);
-`parse_search_scheme` reads one in the format of the files in [search_schemes/](../search_schemes/). A scheme of your
-own must be complete for the edit distance: for every distribution of at most k errors over the parts and the
-boundaries of adjacent parts, some search accepts the numbers of errors it counts per part (after each step, their sum
-over the parts matched so far lies within the bounds of the step). An error inside a part is counted in this part; a
-deletion of text symbols between the last symbol of a part and the first symbol of the next part is counted in the one
-of the two parts that the search matches later. The built-in schemes and the files in search_schemes/ are complete. An
-occurrence (`aprx_occ_t`) stores its position, its length and its number of errors; with the edit distance, its
-alignment does not start or end with a deletion. Counting is supported only for the Hamming distance.
+(substitutions, insertions and deletions) are found with a search scheme (header `move_rb/apm/schemes/search_schemes.hpp`): P is
+split into parts, which are searched in several orders. The built-in schemes for k errors are `default_scheme(k)`,
+`balance_scheme(k)`, `pigeon_hole_scheme(k)`, `suffix_filter_scheme(k)` and `zero_one_scheme(k)`. The schemes of the
+literature that are given as tables (header `move_rb/apm/schemes/search_scheme_tables.hpp`: the minU schemes, the schemes of Columba,
+of Kianfar et al. and of Kucherov et al., ManBest and the 01*0 seeds) are returned by `table_scheme(family, k)` for the
+families in `search_scheme_families`. `default_scheme(k)` (header `move_rb/apm/schemes/default_scheme.hpp`) is the default of the
+command-line tools: the minU scheme for k = 0, ..., 7, the scheme of Columba for k = 8, ..., 13 and `balance_scheme(k)`
+for larger k. `parse_search_scheme` reads a scheme from its text (a line `p=<parts> k=<errors>` followed by one line
+`{pi} {L} {U}` per search, as in the tables). A scheme of your own must be complete for the edit
+distance: for every distribution of at most k errors over the parts and the boundaries of adjacent parts, some search
+accepts the numbers of errors it counts per part (after each step, their sum over the parts matched so far lies within
+the bounds of the step). An error inside a part is counted in this part; a deletion of text symbols between the last
+symbol of a part and the first symbol of the next part is counted in the one of the two parts that the search matches
+later. The built-in schemes and the tables are complete. An occurrence (`aprx_occ_t`) stores its
+position, its length and its number of errors; with the edit distance, its alignment does not start or end with a
+deletion. For the edit distance, `count_edit_dist` and `count_edit_dist_histogram` count the occurrences that `locate`
+reports without computing their positions (also with an index that cannot locate, without an error model); the
+command-line tool filters the occurrences of `locate` by their positions, so it can report fewer. A pattern is split
+into p parts of equal length, where p is the number of parts of the scheme.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -247,11 +255,11 @@ int main()
     std::cout << index.count_hamming_dist("abrx", pigeon_hole_scheme(1))
               << std::endl;
     std::vector<uint64_t> hist = index.count_hamming_dist_histogram(
-        std::string("abra"), min_u_scheme(1));
+        std::string("abra"), balance_scheme(1));
     std::cout << hist[0] << " " << hist[1] << std::endl; // -> 2 0
 
     // locate with at most 1 mismatch: (position, length, errors)
-    for (auto occ : index.locate("abrx", min_u_scheme(1), HAMMING_DISTANCE))
+    for (auto occ : index.locate("abrx", balance_scheme(1), HAMMING_DISTANCE))
         std::cout << occ << " ";
     std::cout << std::endl; // -> (0, 4, 1) (7, 4, 1)
 
@@ -262,14 +270,6 @@ int main()
     for (auto occ : index.locate("acda", scheme, EDIT_DISTANCE))
         std::cout << occ << " ";
     std::cout << std::endl; // -> (3, 3, 1) (5, 3, 1)
-
-    // uniform partitioning of P into the parts of the scheme instead of the
-    // optimized one
-    apm_params_t uniform;
-    uniform.partitioning = _partition_uniform;
-    // -> 2
-    std::cout << index.locate("abrx", zero_one_scheme(1), HAMMING_DISTANCE,
-        uniform).size() << std::endl;
 
     // with a CIGAR per suffix array interval (= match, X mismatch,
     // I insertion, D deletion)
@@ -288,14 +288,14 @@ int main()
     std::vector<aprx_occ_t<>> best;
     uint64_t errors = locate_best(3, 0, best,
         [&](uint64_t k, std::vector<aprx_occ_t<>>& occ) {
-            index.locate(std::string("dacab"), min_u_scheme(k),
+            index.locate(std::string("dacab"), balance_scheme(k),
                 EDIT_DISTANCE, occ);
         });
     std::cout << errors << " " << best.size() << std::endl; // ~> 2 5
 }
 ```
 
-Instead of unit costs, an error model (header `algorithms/move_rb/apm/model.hpp`) can be used: costs of
+Instead of unit costs, an error model (header `move_rb/apm/model/model.hpp`) can be used: costs of
 substitutions, insertions, deletions and gap openings per range of P and per symbol, upper bounds on the number of
 operations in a range, symbol classes and IUPAC codes. It is compiled for a pattern; the cost of an occurrence is
 reported as its error count.
@@ -318,7 +318,7 @@ int main()
 
     apm_params_t params;
     params.costs = &costs;
-    auto occs = index.locate(P, min_u_scheme(costs.max_errors()), EDIT_DISTANCE,
+    auto occs = index.locate(P, balance_scheme(costs.max_errors()), EDIT_DISTANCE,
         params);
     for (auto occ : occs) std::cout << occ << " ";
     std::cout << std::endl; // -> (3, 5, 1)
@@ -329,13 +329,13 @@ int main()
 
 With `documents` (a `document_map`: the starting positions of ranges of the text and the document of each range), an
 index that locates all occurrences (`_locate_move` or `_locate_rlzsa`) stores the documents of the text.
-`document_query` (header `algorithms/documents.hpp`) lists, counts and ranks the documents containing a pattern from
+`document_query` (header `move_rb/documents/documents.hpp`) lists, counts and ranks the documents containing a pattern from
 its occurrences: the occurrences are passed to each query as a function `occurrences`, called as
 `occurrences(report)`, that calls `report(occ)` for every occurrence.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
-#include <algorithms/documents.hpp>
+#include <move_rb/documents/documents.hpp>
 
 int main()
 {

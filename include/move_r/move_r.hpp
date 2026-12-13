@@ -62,7 +62,6 @@
 #include <concepts>
 #include <functional>
 #include <type_traits>
-#include <variant>
 
 // external symbol of the terminator: the bit pattern with only the highest bit set, which must not occur in the
 // input (see move_r::map_symbol and move_r::unmap_symbol)
@@ -215,9 +214,6 @@ struct fasta_input_t {
     uint64_t num_index_samples = 0; // number of samples in index_samples
     // the sequences of the FASTA file; stored in a pfp cache (see pfp_cache_fasta_section)
     const fasta_sequence_data* sequences = nullptr;
-    // the positions in the text of the separators of the masked runs of the FASTA file, in increasing order (see
-    // fasta_scan_t::masked_separators); stored in a pfp cache with the sequences
-    const no_init_vector<uint64_t>* masked_separators = nullptr;
     /* if not nullptr, the FASTA file has not been scanned: the prefix-free parsing reads it once (see
        pfp_rlbwt::fasta_ranges; only the mode pfp) and stores the length, the symbol frequencies, the samples and the
        sequences of its text here, and text_len, byte_freqs, index_samples and sequences are set from them */
@@ -319,9 +315,6 @@ struct move_r_params {
     // file storing the [0..255] alphabet map that is applied to the bytes of the input file while the prefix-free
     // parsing reads it (see construction::pfp_alphabet_map)
     std::string pfp_alphabet_map_file = "";
-    /* true <=> the construction counts the distinct substrings of each length that contain no separator of the
-       sequences (see move_r::take_distinct_substrings); it then reads the LCP values at the starts of the BWT runs */
-    bool counts_distinct_substrings = false;
 };
 
 /**
@@ -334,10 +327,6 @@ inline const std::string& tmp_files_beside(const move_r_params& params)
 {
     return params.tmp_files_beside.empty() ? params.input_file : params.tmp_files_beside;
 }
-
-// empty type of a member that an index type does not have; [[no_unique_address]] members with distinct tags
-// can share an address
-template <uint8_t tag> struct absent_field_t { };
 
 /**
  * @brief move-r index of a text T$ of length n, size O(r * a/(a-1)) words
@@ -365,9 +354,6 @@ public:
 
     // true <=> the suffix array samples are the only locate data structure the index stores (see _locate_one_bi)
     static constexpr bool stores_only_SA_samples = support == _locate_one_bi;
-
-    // the largest LCP value and substring length counted by the histograms of the construction
-    static constexpr uint64_t max_counted_lcp = uint64_t(std::numeric_limits<uint16_t>::max()) + 1;
 
     /* encoding of M_LF (see move_pos_encoding_t): ELIAS_FANO for _count to _locate_rlzsa, else CACHE_LINES; with
        ELIAS_FANO, the backward search moves (interval, offset)-pairs (see move_data_structure::move_offset) */
@@ -404,6 +390,19 @@ public:
     static constexpr bool has_run_end_samples = is_bidirectional && builds_SA_samples;
     // true <=> the index contains move data structures for Phi/Phi_inv
     static constexpr bool has_locate_move = support == _locate_move || has_mphi;
+
+    /**
+     * @brief the state of a backward search for a pattern P (see backward_search_step): the suffix array interval
+     *        [b, e] of P and the input intervals \hat{b}'_y and \hat{e}'_z of M_LF that start resp. end a BWT run, with
+     *        SA[b] = SA[M_LF.p[\hat{b}'_y]] - (y + 1) and SA[e] = SA[M_LF.p[\hat{e}'_z + 1] - 1] - (z + 1)
+     */
+    struct backward_search_state_t {
+        // b and e (M_LF in CACHE_LINES), or their offsets in the input intervals b_ and e_ of M_LF (M_LF in ELIAS_FANO)
+        uint64_t b, e;
+        uint64_t b_, e_; // the input intervals of M_LF containing b and e
+        uint64_t hat_b_ap_y, hat_e_ap_z; // \hat{b}'_y and \hat{e}'_z
+        int64_t y, z;
+    };
 
 protected:
     // reads L'[x] (for PSB_L' and PSO_L')
@@ -506,11 +505,6 @@ protected:
        move_r_params::revert_start_samples ranges of equal length; bit_width(n) bits per field */
     interleaved_bit_aligned_vectors _revert_starts;
 
-    /* the numbers of the distinct substrings of T that contain no separator of the sequences and not the terminator:
-       [0..min(n, max_counted_lcp)] _distinct_substrings[L] for the length L (see
-       move_r_params::counts_distinct_substrings); empty if they were not counted; not serialized */
-    no_init_vector<uint64_t> _distinct_substrings;
-
     // true <=> the construction read the output of the prefix-free parsing from the pfp cache; not serialized
     bool _rlbwt_from_cache = false;
 
@@ -579,17 +573,11 @@ protected:
     /**
      * @brief sets s = SA[b] and s_ to the index of the input interval of M_Phi_inv containing s, after a backward
      *        search (see backward_search_step)
-     * @param b left limit of the suffix array interval
-     * @param e right limit of the suffix array interval
+     * @param bs the state of the backward search, with b and e as positions
      * @param s variable to store SA[b] in
      * @param s_ variable to store the index of the input interval of M_Phi_inv containing s in
-     * @param hat_b_ap_y \hat{b}'_y
-     * @param y y
      */
-    inline void init_phi_inv(
-        uint64_t b, uint64_t e,
-        uint64_t& s, uint64_t& s_,
-        uint64_t hat_b_ap_y, int64_t y) const requires(has_locate_move);
+    inline void init_phi_inv(const backward_search_state_t& bs, uint64_t& s, uint64_t& s_) const requires(has_locate_move);
 
     // writes the layout of the suffix array samples (1 byte, see sa_samples_layout_t) and the samples to an output
     // stream
@@ -642,8 +630,7 @@ public:
      * @return input_file + ".bwt-runs" (or ".bwt-runs-rev" if reversed); empty if no runs file is written in the
      *         mode or input_file is empty
      */
-    static std::string pfp_cache_path(const std::string& input_file, move_r_construction_mode mode,
-        bool reversed = false)
+    static std::string pfp_cache_path(const std::string& input_file, move_r_construction_mode mode, bool reversed = false)
     {
         if (!move_r_builds_runs_file(mode) || input_file.empty()) return "";
         return input_file + pfp_rlbwt::ext_runs + (reversed ? "-rev" : "");
@@ -728,10 +715,6 @@ public:
 
     // returns the starting positions, names and separator symbol of the sequences of a FASTA input (see _seq_data)
     inline const fasta_sequence_data& seq_data() const { return _seq_data; }
-
-    /* returns the numbers of the distinct substrings counted by the construction (see
-       move_r_params::counts_distinct_substrings and _distinct_substrings) and releases them */
-    inline no_init_vector<uint64_t> take_distinct_substrings() { return std::move(_distinct_substrings); }
 
     // returns whether the construction read the output of the prefix-free parsing from the pfp cache
     inline bool rlbwt_from_cache() const { return _rlbwt_from_cache; }
@@ -992,22 +975,16 @@ public:
         };
 
     protected:
+        backward_search_state_t bs; // the state of the backward search for P
         uint64_t l; // length of the currently matched pattern
-        // b and e (M_LF in CACHE_LINES), or their offsets in the input intervals b_ and e_ of M_LF (M_LF in ELIAS_FANO)
-        uint64_t b, e;
-        // the input intervals of M_LF containing b and e, and \hat{b'}_y, \hat{e'}_z (see backward_search_step)
-        uint64_t b_, e_, hat_b_ap_y, hat_e_ap_z;
-        int64_t y, z; // variables for backward search
         bool be_valid; // true <=> b and e are positions (not offsets in their input intervals), see ensure_be
 
         // decoding context for the rlz (present iff the index has an rlz); dec.pos() is the current
         // position in the suffix array interval and dec.value() the current suffix SA[dec.pos()]
-        STRING_UTILS_NO_UNIQUE_ADDRESS std::conditional_t<has_SA_rlz,
-            typename rlz<_diff_access>::decode_context_t, absent_field_t<0>> dec;
+        STRING_UTILS_NO_UNIQUE_ADDRESS optional_member_t<has_SA_rlz, typename rlz<_diff_access>::decode_context_t, 0> dec;
 
         // context for the Phi_inv-move-based locate variant (present iff has_locate_move)
-        STRING_UTILS_NO_UNIQUE_ADDRESS std::conditional_t<has_locate_move,
-            phi_move_context_t, absent_field_t<1>> phi;
+        STRING_UTILS_NO_UNIQUE_ADDRESS optional_member_t<has_locate_move, phi_move_context_t, 1> phi;
 
         const move_r<support>* idx; // index to query
 
@@ -1048,7 +1025,7 @@ public:
          */
         inline void reset()
         {
-            idx->init_backward_search(b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z);
+            bs = idx->empty_backward_search();
             l = 0;
             be_valid = false; // b,e reconstructed lazily by ensure_be()
         }
@@ -1063,9 +1040,9 @@ public:
         inline uint64_t num_occ()
         {
             if constexpr (mlf_enc == ELIAS_FANO) {
-                if (!be_valid) return idx->M_LF().distance(b_, b, e_, e) + 1;
+                if (!be_valid) return idx->M_LF().distance(bs.b_, bs.b, bs.e_, bs.e) + 1;
             }
-            return e - b + 1;
+            return bs.e - bs.b + 1;
         }
 
         /**
@@ -1075,7 +1052,7 @@ public:
         inline uint64_t num_occ_rem() requires(supports_multiple_locate)
         {
             ensure_be();
-            return e >= pos() ? e - pos() + 1 : 0;
+            return bs.e >= pos() ? bs.e - pos() + 1 : 0;
         }
 
         /**
@@ -1085,7 +1062,7 @@ public:
         inline std::pair<uint64_t, uint64_t> sa_interval()
         {
             ensure_be();
-            return std::make_pair(b, e);
+            return std::make_pair(bs.b, bs.e);
         }
 
         /**
@@ -1130,57 +1107,32 @@ public:
     inline query_context_t query() const { return query_context_t(*this); }
 
     /**
-     * @brief initializes the variables of a backward search for the empty pattern: the suffix array interval
-     *        [b, e] = [0, n-1] is stored as b, e (M_LF in CACHE_LINES) or as their offsets in the input intervals b_ and
-     *        e_ of M_LF (M_LF in ELIAS_FANO)
-     * @param b b, or its offset in the b_-th input interval of M_LF
-     * @param b_ index of the input interval of M_LF containing b
-     * @param e e, or its offset in the e_-th input interval of M_LF
-     * @param e_ index of the input interval of M_LF containing e
-     * @param hat_b_ap_y \hat{b}'_y, an input interval of M_LF that starts a BWT run, with
-     *        SA[b] = SA[M_LF.p[\hat{b}'_y]] - (y + 1) (see one_occ)
-     * @param y y
-     * @param hat_e_ap_z \hat{e}'_z, an input interval of M_LF that ends a BWT run, with
-     *        SA[e] = SA[M_LF.p[\hat{e}'_z + 1] - 1] - (z + 1)
-     * @param z z
+     * @brief returns the state of a backward search for the empty pattern: its suffix array interval is [0, n-1]
+     * @return the state (see backward_search_state_t)
      */
-    inline void init_backward_search(
-        uint64_t& b, uint64_t& b_,
-        uint64_t& e, uint64_t& e_,
-        uint64_t& hat_b_ap_y, int64_t& y,
-        uint64_t& hat_e_ap_z, int64_t& z) const;
+    inline backward_search_state_t empty_backward_search() const;
 
     /**
-     * @brief prepends sym to the currently matched pattern P, adjusts the variables to store
-     *        the query context for the pattern symP and returns whether symP occurs in the input
+     * @brief prepends sym to the currently matched pattern P and adjusts the state of the backward search to the
+     *        pattern symP; returns whether symP occurs in the input (if not, the state is undefined)
      * @tparam sym_t symbol type
      * @param sym next symbol to match
-     * @param b,b_,e,e_,hat_b_ap_y,y,hat_e_ap_z,z the variables of the backward search (see init_backward_search)
+     * @param bs the state of the backward search (see backward_search_state_t)
      * @return whether symP occurs in the input
      */
     template <typename sym_t>
-    bool backward_search_step(
-        sym_t sym,
-        uint64_t& b, uint64_t& b_,
-        uint64_t& e, uint64_t& e_,
-        uint64_t& hat_b_ap_y, int64_t& y,
-        uint64_t& hat_e_ap_z, int64_t& z) const
+    bool backward_search_step(sym_t sym, backward_search_state_t& bs) const
     {
-        return backward_search_step_mapped(map_symbol(sym), b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z);
+        return backward_search_step_mapped(map_symbol(sym), bs);
     }
 
     /**
      * @brief performs a backward search step (see backward_search_step) with an internal symbol
      * @param i_sym next symbol to match, as an internal symbol (see map_symbol)
-     * @param b,b_,e,e_,hat_b_ap_y,y,hat_e_ap_z,z the variables of the backward search (see init_backward_search)
+     * @param bs the state of the backward search (see backward_search_state_t)
      * @return whether the extended pattern occurs in the input
      */
-    bool backward_search_step_mapped(
-        uint64_t i_sym,
-        uint64_t& b, uint64_t& b_,
-        uint64_t& e, uint64_t& e_,
-        uint64_t& hat_b_ap_y, int64_t& y,
-        uint64_t& hat_e_ap_z, int64_t& z) const;
+    bool backward_search_step_mapped(uint64_t i_sym, backward_search_state_t& bs) const;
 
     /**
      * @brief returns the number of occurrences of P in the input

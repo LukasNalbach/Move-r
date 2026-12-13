@@ -76,15 +76,13 @@ bool move_r<support>::construction::read_pfp_cache()
     // assumed to have been built for this text
     pfp_cache_alphabet alphabet {};
     if (!open_pfp_cache(pfp_cache_file(), pfp_output, alphabet)) return false;
-    pfp_cache_sa_samples = pfp_output.has_sa_samples();
-    pfp_cache_lcp_samples = pfp_output.has_lcp_samples();
 
     // the symbols of the cache must be those with which this construction reads the text (see reorder_alphabet)
     if (alphabet.map != pfp_alphabet_map()) return false;
 
     // the cache must store the sections that this construction reads
-    if (reads_pfp_sa_samples() && !pfp_cache_sa_samples) return false;
-    if (reads_pfp_lcp_samples() && !pfp_cache_lcp_samples) return false;
+    if (reads_pfp_sa_samples() && !pfp_output.has_sa_samples()) return false;
+    if (reads_pfp_lcp_samples() && !pfp_output.has_lcp_samples()) return false;
     // a cache of a FASTA file stores its sequences, so that it can be used without scanning the FASTA file
     if (params.fasta.text_len != 0 && !pfp_output.contains(pfp_cache_fasta_section)) return false;
     return true;
@@ -116,7 +114,7 @@ void move_r<support>::construction::build_rlbwt_pfp()
         pfp_cache_descriptor.open(pfp_prefix);
 
     // the steps that read the runs file: build_rlbwt_c, choose_revert_starts, read_lcp_run_pfp, read_iphi_inv_pfp
-    pfp_output_readers = 1 + chooses_revert_starts() + reads_pfp_lcp_samples() + reads_pfp_iphi_inv();
+    pfp_output_readers = 1 + chooses_revert_starts() + reads_pfp_lcp_samples() + builds_SA_samples;
 
     if (uses_pfp_cache() && std::filesystem::exists(pfp_cache_file()) && read_pfp_cache()) {
         idx._rlbwt_from_cache = true;
@@ -125,13 +123,8 @@ void move_r<support>::construction::build_rlbwt_pfp()
         return;
     }
 
-    // the samples that this construction reads; a rebuilt cache also contains the samples of the existing one (see
-    // read_pfp_cache)
-    const bool sa_samples = reads_pfp_sa_samples() || pfp_cache_sa_samples;
-    const bool lcp_samples = reads_pfp_lcp_samples() || pfp_cache_lcp_samples;
-    // what is built, e.g. "RLBWT and SA- and LCP-samples"
-    const std::string built = std::string("RLBWT") + (sa_samples && lcp_samples ? " and SA- and LCP-samples"
-        : sa_samples ? " and SA-samples" : lcp_samples ? " and LCP-samples" : "");
+    // the SA and LCP samples are always built (also into a cache)
+    const std::string built = "RLBWT and SA- and LCP-samples";
     // pfp_rlbwt logs its steps in a block of their own
     log_block_begin(params.log, "building " + built + " with PFP");
     log_phase_start("");
@@ -160,8 +153,8 @@ void move_r<support>::construction::build_rlbwt_pfp()
     pfp_rlbwt::params prm;
     prm.num_threads = p;
     prm.format = pfp_rlbwt::file_format::plain;
-    prm.write_sa_samples = sa_samples;
-    prm.write_lcp_samples = lcp_samples;
+    prm.write_sa_samples = true;
+    prm.write_lcp_samples = true;
     prm.log = params.log;
 
     // a cache stores the alphabet map and the sequences of a FASTA file, too (see pfp_cache_alphabet_section)
@@ -173,11 +166,11 @@ void move_r<support>::construction::build_rlbwt_pfp()
         if (fasta_once || params.fasta.text_len != 0) {
             prm.extra_sections.push_back({ pfp_cache_fasta_section, [&](std::ostream& out) {
                 write_fasta_to_pfp_cache(out, params.fasta.text_len,
-                    params.fasta.sequences != nullptr ? *params.fasta.sequences : fasta_sequence_data(),
-                    params.fasta.masked_separators != nullptr ? *params.fasta.masked_separators : no_init_vector<uint64_t>());
+                    params.fasta.sequences != nullptr ? *params.fasta.sequences : fasta_sequence_data());
             } });
         }
     }
+
     std::unique_ptr<pfp_rlbwt::text_source<uint8_t>> text;
 
     if (!byte_alphabet) {
@@ -248,7 +241,7 @@ void move_r<support>::construction::build_rlbwt_pfp_fasta_once(const std::string
     fasta_scan_t& scan = *params.fasta.read_once;
     std::vector<uint64_t> seq_starts;
     std::vector<std::string> seq_names;
-    fasta_sequence_collector collect { 0, seq_starts, seq_names, false, &scan.masked_separators };
+    fasta_sequence_collector collect { 0, seq_starts, seq_names };
 
     pfp_rlbwt::fasta_ranges<fasta_chunk_t> text(params.input_file,
         params.fasta.text_transform(),
@@ -262,7 +255,6 @@ void move_r<support>::construction::build_rlbwt_pfp_fasta_once(const std::string
             params.fasta.index_samples = scan.samples.data();
             params.fasta.num_index_samples = scan.samples.size();
             params.fasta.sequences = &scan.data;
-            params.fasta.masked_separators = &scan.masked_separators;
             std::vector<std::vector<uint64_t>> freq_thr(1, std::vector<uint64_t>(scan.freq.begin(), scan.freq.end()));
             map_byte_alphabet(freq_thr);
             std::copy(idx._map_int.begin(), idx._map_int.end(), map.begin());

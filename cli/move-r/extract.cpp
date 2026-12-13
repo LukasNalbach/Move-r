@@ -32,9 +32,9 @@
 #include <stdexcept>
 #include <string>
 
-#include <misc/extract_modes_cli.hpp>
-#include <misc/move_r_cli.hpp>
-#include <misc/rlbwt_writer.hpp>
+#include <cli/extract_modes_cli.hpp>
+#include <cli/move_r_cli.hpp>
+#include <cli/rlbwt_writer.hpp>
 #include <move_r/move_r.hpp>
 
 #include "modes.hpp"

@@ -33,9 +33,9 @@
 #include <string>
 #include <type_traits>
 
-#include <misc/extract_modes_cli.hpp>
-#include <misc/move_rb_cli.hpp>
-#include <misc/rlbwt_writer.hpp>
+#include <cli/extract_modes_cli.hpp>
+#include <cli/move_rb_cli.hpp>
+#include <cli/rlbwt_writer.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "modes.hpp"
@@ -90,8 +90,7 @@ int move_rb_extract_sa(int argc, char** argv)
     return run_move_rb_extract(argc, argv, move_rb_extract_mode("extract-sa", move_rb_extract_sa_description,
         "The output file holds the suffix array of the text with the terminator: " + std::string(positions_format)
             + "; SA[0] = input size. It needs an index built with -s locate-move or locate-rlzsa. "
-            "The index of the reversed text stores only the samples at the BWT run boundaries (see extract-rlbwt).",
-        ""),
+            "The index of the reversed text stores only the samples at the BWT run boundaries (see extract-rlbwt).", ""),
         []<typename index_t>(const extract_cli_t&) {
             using fwd_t = std::remove_cvref_t<decltype(std::declval<index_t>().forward_index())>;
             return std::string(fwd_t::supports_multiple_locate ? ""

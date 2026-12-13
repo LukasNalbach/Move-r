@@ -81,6 +81,6 @@ TEST(test_move_rb, apm)
 
     run_fuzz("move-rb", {
         { "apm-hamming", [&](uint64_t i) { cycle_profiles(i, _test_apm_hamming, _all_supports); }, true },
-        { "apm-edit", [&](uint64_t i) { cycle_profiles(i, _test_apm_edit, _multiple_locate_supports); } }
+        { "apm-edit", [&](uint64_t i) { cycle_profiles(i, _test_apm_edit, _all_supports); } }
     }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }

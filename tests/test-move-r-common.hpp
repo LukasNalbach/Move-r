@@ -39,7 +39,7 @@
 #include <sstream>
 
 #include <gtest/gtest.h>
-#include <misc/build_cli.hpp>
+#include <cli/build_cli.hpp>
 #include <move_r/move_r.hpp>
 #include "test-references.hpp"
 #include "test-patterns.hpp"
@@ -411,8 +411,7 @@ struct move_r_adapter {
      * @param max_num_threads the maximum number of threads
      */
     template <typename gen_t>
-    static void verify_retrieval(index_t& index, const inp_t& input, [[maybe_unused]] gen_t& gen,
-        uint64_t max_num_threads)
+    static void verify_retrieval(index_t& index, const inp_t& input, [[maybe_unused]] gen_t& gen, uint64_t max_num_threads)
     {
         uint64_t input_size = input.size();
         using usym_t = std::make_unsigned_t<sym_t>;
@@ -483,8 +482,7 @@ struct move_r_adapter {
             const std::string file = temporary_file_path("move-r-test-");
             index.template BWT_range<usym_t>(file, range);
             const std::vector<usym_t> bwt_from_file = read_values<usym_t>(file);
-            EXPECT_EQ(std::vector<uint64_t>(bwt_from_file.begin(), bwt_from_file.end()), bwt_range)
-                << "BWT_range to a file " << what;
+            EXPECT_EQ(std::vector<uint64_t>(bwt_from_file.begin(), bwt_from_file.end()), bwt_range) << "BWT_range to a file " << what;
 
             if constexpr (index_t::supports_multiple_locate) {
                 const std::vector<uint64_t> sa_range(suffix_array.begin() + first, suffix_array.begin() + last + 1);

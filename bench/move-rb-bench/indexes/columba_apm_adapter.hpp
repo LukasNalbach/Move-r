@@ -37,7 +37,6 @@
 #include <limits>
 #include <string>
 #include <tuple>
-#include <variant>
 #include <vector>
 
 // ALPHABET is set to 5 by the columba targets (see CMakeLists.txt); the fallback is for tools that parse this header
@@ -57,10 +56,10 @@
 
 // renames umul128 in the headers of Move-r (the name clashes with columba)
 #define umul128 gtl_umul128_shim
-#include <misc/apm.hpp>
+#include <move_rb/apm/query.hpp>
 #include <misc/portable_layout.hpp>
-#include <algorithms/move_rb/apm/hamming.hpp>
-#include <algorithms/move_rb/apm/edit.hpp>
+#include <move_rb/apm/hamming.hpp>
+#include <move_rb/apm/edit.hpp>
 #undef umul128
 
 #include "index_adapter.hpp"
@@ -91,7 +90,7 @@ class columba_apm_adapter {
     static constexpr uint64_t num_byte_values = uint64_t { std::numeric_limits<uint8_t>::max() } + 1;
 
     template <typename> friend class apm_hamming;
-    template <typename> friend class apm_edit;
+    template <typename, query_support_t> friend class apm_edit;
 
     struct locate_context_t;
     template <query_support_t query_support> struct extend_context_t;
@@ -177,7 +176,7 @@ class columba_apm_adapter {
 template <query_support_t query_support>
 struct columba_apm_adapter::search_context_t {
     template <typename> friend class apm_hamming;
-    template <typename> friend class apm_edit;
+    template <typename, query_support_t> friend class apm_edit;
     friend struct columba_apm_adapter::locate_context_t;
     template <query_support_t> friend struct columba_apm_adapter::extend_context_t;
 
@@ -189,7 +188,7 @@ struct columba_apm_adapter::search_context_t {
     uint64_t m = 0; // length of P
     uint64_t err = 0; // number of errors (approximate pattern matching only)
     uint8_t sym_lst = 0; // the symbol added last
-    STRING_UTILS_NO_UNIQUE_ADDRESS std::conditional_t<query_support == LOCATE, locate_sample_t, std::monostate> s;
+    STRING_UTILS_NO_UNIQUE_ADDRESS optional_member_t<query_support == LOCATE, locate_sample_t, 26> s;
 
     // returns columba's direction of an extension: BACKWARD for LEFT (prepending), FORWARD for RIGHT (appending)
     static constexpr Direction col_dir(direction_t dir) { return dir == LEFT ? BACKWARD : FORWARD; }
@@ -366,6 +365,7 @@ struct columba_apm_adapter::locate_context_t {
             first_pos = positions[0];
             right.assign(positions.begin() + 1, positions.end());
         }
+
 #endif
     }
 
@@ -444,7 +444,7 @@ inline void columba_apm_adapter::locate(const inp_t& P, const search_scheme_t& s
 {
     auto collect = [&occ](aprx_occ_t<> o) { occ.emplace_back(o); };
     if (dist_metr == HAMMING_DISTANCE) apm_hamming { *this, params }.locate(P, scheme, collect);
-    else apm_edit { *this, params }.locate(P, scheme, collect);
+    else apm_edit<columba_apm_adapter, LOCATE> { *this, params }.locate(P, scheme, collect);
 }
 
 inline std::vector<aprx_occ_t<>> columba_apm_adapter::locate(const inp_t& P, const search_scheme_t& scheme,

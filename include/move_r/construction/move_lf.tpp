@@ -95,6 +95,7 @@ void move_r<support>::construction::build_SA_run_from_iphi_inv()
                 /* the SA value at the end of the run is the first component of the pair of the next run (of the
                    first run, for the last run); a run of length 1 has only a sample at its start (see
                    run_sample_positions) */
+
                 if (with_ends && (j < r_ ? idx.M_LF().p(j) : n) - idx.M_LF().p(first) > 1) {
                     uint64_t next = first_run + i + 1 == r ? 0 : first_run + i + 1;
                     idx._SA_run.template set_parallel<0, uint64_t>(idx._SA_run_pos.end_sample_index(j - 1), I_Phi_inv.get<0>(next));
@@ -278,9 +279,8 @@ void move_r<support>::construction::choose_revert_starts()
 
     if (rlbwt_from_pfp) {
         release_pfp_output();
-    } else if (!builds_SA_samples && !params.counts_distinct_substrings) {
-        /* the SA values at the run starts are not read again, if the index does not sample the suffix array and
-           does not count the distinct substrings */
+    } else if (!builds_SA_samples) {
+        // the SA values at the run starts are not read again, if the index does not sample the suffix array
         sa.clear();
         sa.shrink_to_fit();
     }

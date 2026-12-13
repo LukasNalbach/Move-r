@@ -43,9 +43,9 @@
 #include <gtest/gtest.h>
 #include <gtl/phmap.hpp>
 #include <move_rb/move_rb.hpp>
-#include <algorithms/documents.hpp>
-#include <misc/apm.hpp>
-#include <algorithms/move_rb/apm/model.hpp>
+#include <move_rb/documents/documents.hpp>
+#include <move_rb/apm/query.hpp>
+#include <move_rb/apm/model/model.hpp>
 #include <ips2ra.hpp>
 #include "test-references.hpp"
 #include "test-patterns.hpp"
@@ -178,12 +178,11 @@ inline std::span<const uint8_t> byte_span(const inp_t& container)
     return { reinterpret_cast<const uint8_t*>(container.data()), container.size() };
 }
 
-/* returns random apm_params_t (the partitioning, the seeding, the lowering of the bounds and the anchored search must
-   not change the result, with the edit distance its coverage of the naive occurrences, see verify_edit_occurrences) */
+/* returns random apm_params_t (the seeding, the lowering of the bounds and the anchored search must not change the
+   result, with the edit distance its coverage of the naive occurrences, see verify_edit_occurrences) */
 inline apm_params_t random_apm_params(std::mt19937_64& gen_query)
 {
     return {
-        .partitioning = partitioning_t(gen_query() % (_partition_optimized + 1)),
         .start_at_part_contexts = gen_query() % 2 == 0,
         .lower_upper_bounds = gen_query() % 2 == 0,
         .anchored_search = gen_query() % 2 == 0
@@ -212,8 +211,6 @@ struct naive_reference {
     std::vector<uint64_t> input_symbol;
     // the internal symbol of each input symbol that occurs in the input
     std::map<uint64_t, uint64_t> internal_symbol;
-    // the positions of the separators of the sequences in text, in increasing order (empty: one sequence)
-    std::vector<uint64_t> separators;
 };
 
 // returns the naive references for an index built from input
@@ -241,60 +238,6 @@ naive_reference build_naive_reference(const idx_t& index, const inp_t& input)
 }
 
 // ############################# CONSTRUCTION #############################
-
-/* returns the numbers of the distinct substrings without a separator of a text with n symbols for each length L in
-   [0..n] (1 for the empty string), from its suffix array SA ([0..n], with the terminator) and the positions of its
-   separators: the suffixes whose first L symbols contain no separator and that share fewer than L symbols with the
-   suffix before them in SA */
-inline std::vector<uint64_t> naive_distinct_substrings(const std::vector<int32_t>& text, const std::vector<int64_t>& SA,
-    const std::vector<uint64_t>& separators)
-{
-    const uint64_t n = text.size();
-    // [0..n] the number of positions from j to the next separator or to the end of the text
-    std::vector<uint64_t> to_separator(n + 1, 0);
-    std::vector<uint8_t> is_separator(n, 0);
-    for (uint64_t s : separators) is_separator[s] = 1;
-    for (uint64_t j = n; j-- > 0;) to_separator[j] = is_separator[j] ? 0 : to_separator[j + 1] + 1;
-
-    std::vector<uint64_t> rank(n + 1), lcp(n + 1, 0);
-    for (uint64_t i = 0; i <= n; i++) rank[SA[i]] = i;
-
-    // the longest common prefix of each suffix with the one before it in SA (Kasai et al.)
-    for (uint64_t j = 0, h = 0; j < n; j++) {
-        if (rank[j] == 0) {
-            h = 0;
-            continue;
-        }
-
-        const uint64_t k = SA[rank[j] - 1];
-        while (j + h < n && k + h < n && text[j + h] == text[k + h]) h++;
-        lcp[rank[j]] = h;
-        if (h > 0) h--;
-    }
-
-    // the suffix SA[i] starts a distinct substring of each length in [lcp[i] + 1, to_separator[SA[i]]]
-    std::vector<int64_t> diff(n + 2, 0);
-
-    for (uint64_t i = 0; i <= n; i++) {
-        const uint64_t len = to_separator[SA[i]];
-
-        if (lcp[i] < len) {
-            diff[lcp[i] + 1]++;
-            diff[len + 1]--;
-        }
-    }
-
-    std::vector<uint64_t> distinct(n + 1);
-    distinct[0] = 1;
-    int64_t sum = 0;
-
-    for (uint64_t L = 1; L <= n; L++) {
-        sum += diff[L];
-        distinct[L] = uint64_t(sum);
-    }
-
-    return distinct;
-}
 
 // verifies the data structures of an index, the reverted text and the suffix array against the naive references
 template <typename inp_t, move_r_support support>
@@ -327,18 +270,6 @@ void verify_construction(
 
     // PSO_L' is always built
     EXPECT_FALSE(index.forward_index().PSO_L_().empty());
-
-    // the numbers of the distinct substrings of each counted length (see move_rb::distinct_substrings)
-    EXPECT_TRUE(index.has_distinct_substrings()) << "the numbers of the distinct substrings are missing, " << label;
-
-    if (index.has_distinct_substrings()) {
-        const std::vector<uint64_t> distinct = naive_distinct_substrings(ref.text, ref.SA, ref.separators);
-        const uint64_t max_len = std::min<uint64_t>(n, std::remove_cvref_t<decltype(index.forward_index())>::max_counted_lcp);
-        uint64_t L = 0;
-        while (L <= max_len && index.distinct_substrings(L) == distinct[L]) L++;
-        EXPECT_GT(L, max_len) << "distinct substrings of length " << L << ": " << index.distinct_substrings(L)
-            << " instead of " << distinct[L] << ", " << label;
-    }
 
     // container type the text is reverted to; the width of its symbols must be the width of the input symbols
     // (see move_r::symbol_idx)
@@ -571,9 +502,7 @@ void verify_extend(const move_rb<support>& index, const inp_t& input,
                 (int64_t) b == b_ref && (int64_t) e == e_ref &&
                 (int64_t) b_R == b_R_ref && (int64_t) e_R == e_R_ref;
             EXPECT_TRUE(correct_intervals) << op << ": [" << b << "," << e << "] vs ["
-                << b_ref << "," << e_ref << "], reverse [" << b_R << "," << e_R << "] vs ["
-                << b_R_ref << "," << e_R_ref << "]"
-                << " (" << label << ")";
+                << b_ref << "," << e_ref << "], reverse [" << b_R << "," << e_R << "] vs [" << b_R_ref << "," << e_R_ref << "]" << " (" << label << ")";
             if (!correct_intervals) return false;
 
             // the symbols the pattern can be extended with
@@ -583,13 +512,11 @@ void verify_extend(const move_rb<support>& index, const inp_t& input,
             // the pattern cannot be extended with a symbol that does not occur in the input
             if (!ref.internal_symbol.contains(symbol_bit_pattern(absent))) {
                 auto [ctx_absent, occurs_absent] = ctx.template extend<LEFT>(absent);
-                EXPECT_FALSE(occurs_absent) << op << ": extend<LEFT> by a symbol that does not occur, "
-                    << label;
+                EXPECT_FALSE(occurs_absent) << op << ": extend<LEFT> by a symbol that does not occur, " << label;
                 if (occurs_absent) return false;
 
                 auto [ctx_r, occurs_r] = ctx.template extend<RIGHT>(absent);
-                EXPECT_FALSE(occurs_r) << op << ": extend<RIGHT> by a symbol that does not occur, "
-                    << label;
+                EXPECT_FALSE(occurs_r) << op << ": extend<RIGHT> by a symbol that does not occur, " << label;
                 if (occurs_r) return false;
             }
 
@@ -704,8 +631,7 @@ inline void verify_parsed_model(const apm_model_t& parsed, const random_model_t&
         if (rule.kind == model_rule_t::_cost) {
             ASSERT_LT(num_costs, parsed.costs.size()) << what;
             const apm_cost_rule_t& cost = parsed.costs[num_costs++];
-            EXPECT_TRUE(cost.ops == rule.ops && cost.cost == rule.value && cost.from == rule.from && cost.to == rule.to)
-                << what;
+            EXPECT_TRUE(cost.ops == rule.ops && cost.cost == rule.value && cost.from == rule.from && cost.to == rule.to) << what;
             range = cost.range;
         } else if (rule.kind == model_rule_t::_counter) {
             ASSERT_LT(num_counters, parsed.counters.size()) << what;
@@ -730,7 +656,8 @@ inline void verify_parsed_model(const apm_model_t& parsed, const random_model_t&
 /**
  * @brief checks the approximate-matching queries of one pattern against the naive references: with the Hamming
  *        distance count_hamming_dist, count_hamming_dist_histogram, locate and locate<CIGAR> (the occurrences and every
- *        CIGAR), with the edit distance locate or locate<CIGAR> (see verify_edit_occurrences, or with an error model:
+ *        CIGAR), with the edit distance count_edit_dist, count_edit_dist_histogram and locate or locate<CIGAR> (see
+ *        verify_edit_occurrences, or with an error model:
  *        every occurrence is a valid alignment with the reported cost and lies in one sequence, no position is
  *        reported twice, and every valid alignment that starts at p has an occurrence with at most its cost that starts
  *        at most 2 * max_errors() + 1 positions away); the queries must throw std::invalid_argument if the pattern is
@@ -901,6 +828,30 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         return;
     }
 
+    /* count_edit_dist_histogram counts the occurrences that locate reports by their numbers of errors (compared with
+       locate below); each of them is a naive occurrence with at most its errors (see reference_edit_occurrences), so
+       for every e, at most as many have at most e errors as naive occurrences. It does not take an error model. */
+    std::vector<aprx_occ_t<>> reference;
+    std::vector<uint64_t> counted;
+
+    if (with_model) {
+        EXPECT_THROW(index.count_edit_dist(pattern, scheme, params), std::invalid_argument) << what;
+    } else if (runs([&] { index.count_edit_dist_histogram(pattern, scheme, params); })) {
+        counted = index.count_edit_dist_histogram(pattern, scheme, params);
+        reference = reference_edit_occurrences(text, P, k);
+        std::vector<uint64_t> naive(k + 1, 0);
+        for (const aprx_occ_t<>& o : reference) naive[o.err()]++;
+        uint64_t sum_counted = 0, sum_naive = 0;
+        EXPECT_EQ(counted.size(), k + 1) << what;
+
+        for (uint64_t e = 0; e < counted.size() && e <= k; e++) {
+            sum_counted += counted[e];
+            sum_naive += naive[e];
+            EXPECT_LE(sum_counted, sum_naive) << "occurrences with at most " << e << " errors, " << what;
+        }
+        EXPECT_EQ(index.count_edit_dist(pattern, scheme, params), sum_counted) << what;
+    }
+
     if constexpr (idx_t::supports_multiple_locate) {
         std::vector<aprx_occ_t<>> occ;
         std::vector<aprx_occ_t<CIGAR>> occ_cigar;
@@ -920,7 +871,12 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         std::sort(occ.begin(), occ.end());
 
         if (!with_model) {
-            verify_edit_occurrences(occ, reference_edit_occurrences(text, P, k), P, text, k);
+            // count_edit_dist_histogram counts as locate without CIGARs
+            const std::vector<aprx_occ_t<>> occ_plain = with_cigar ? index.locate(pattern, scheme, EDIT_DISTANCE, params) : occ;
+            std::vector<uint64_t> located(k + 1, 0);
+            for (const aprx_occ_t<>& o : occ_plain) located[o.err()]++;
+            EXPECT_EQ(counted, located) << "count_edit_dist_histogram, " << what;
+            verify_edit_occurrences(occ, reference, P, text, k);
             return;
         }
 
@@ -932,8 +888,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             EXPECT_FALSE(x > 0 && occ[x - 1].pos() == o.pos()) << "position " << o.pos() << " is reported twice, " << what;
             EXPECT_TRUE(o.pos() < text.T.size() && o.len() < reference[o.pos()].size()
                 && reference[o.pos()][o.len()] == o.err())
-                << "the occurrence at " << o.pos() << " of length " << o.len() << " with cost " << o.err()
-                << " is no valid alignment, " << what;
+                << "the occurrence at " << o.pos() << " of length " << o.len() << " with cost " << o.err() << " is no valid alignment, " << what;
         }
 
         // the reported occurrences in [s - max_shift, s + max_shift] as a window over occ
@@ -960,14 +915,12 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
  */
 template <typename inp_t, move_r_support support>
 void verify_algorithm(const move_rb<support>& index, const inp_t& input, move_rb_test_t test,
-    const std::vector<sym_of<inp_t>>& symbols, const std::vector<uint64_t>& sequence_starts, const std::string& label,
-    bool thorough)
+    const std::vector<sym_of<inp_t>>& symbols, const std::vector<uint64_t>& sequence_starts, const std::string& label, bool thorough)
 {
     uint64_t n = input.size();
 
     uint64_t num_queries = thorough
-        ? std::clamp<uint64_t>(std::min(n / input_symbols_per_query, max_reference_symbols / n), min_num_queries,
-            max_num_queries)
+        ? std::clamp<uint64_t>(std::min(n / input_symbols_per_query, max_reference_symbols / n), min_num_queries, max_num_queries)
         : num_queries_not_thorough;
 
     // [0..num_queries-1] the seed of the random number generator of each query
@@ -1155,26 +1108,6 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
         params.documents = &documents;
     }
 
-    /* the sequences passed to the construction, which counts the distinct substrings without a separator (see
-       move_r_params::counts_distinct_substrings): a random part of the separators between the sequences is passed as
-       the separators of masked runs */
-    fasta_sequence_data construction_sequences;
-    no_init_vector<uint64_t> masked_separators;
-
-    if (with_sequences) {
-        std::vector<uint64_t> starts { sequence_starts[0] };
-
-        for (uint64_t j = 1; j < sequence_starts.size(); j++) {
-            if (gen() % 2 == 0) masked_separators.emplace_back(sequence_starts[j] - 1);
-            else starts.emplace_back(sequence_starts[j]);
-        }
-
-        construction_sequences.set_sequences(n + 1, starts, std::vector<std::string>(starts.size()),
-            uint8_t(fasta_separator_symbol));
-        params.fasta.sequences = &construction_sequences;
-        params.fasta.masked_separators = &masked_separators;
-    }
-
     // use the prefix-free parsing for large enough inputs (see pfp_inverse_probability), else one of the two in-memory
     // modes
     const bool use_pfp = n >= min_pfp_input_size && gen() % pfp_inverse_probability == 0;
@@ -1184,6 +1117,7 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
     // half of the byte inputs are written to a file and the index is built from the file (the pfp cache
     // is written only for an input file, see move_r::pfp_cache_path)
     std::string input_file;
+
     if (byte_input && gen() % 2 == 0) {
         input_file = temporary_file_path("move-rb-test-");
         direct_ofstream out(input_file);
@@ -1204,10 +1138,6 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
 
     idx_t index = make();
     naive_reference ref = build_naive_reference<idx_t>(index, input);
-
-    if (with_sequences) {
-        for (uint64_t s : sequence_starts) if (s > 0) ref.separators.emplace_back(s - 1);
-    }
 
     // parameters of the index, appended to the failure messages
     std::string label = std::string("support ") + std::to_string(int(support))

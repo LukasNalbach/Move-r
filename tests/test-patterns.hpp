@@ -44,8 +44,8 @@
 #include <utility>
 #include <vector>
 
-#include <algorithms/move_rb/apm/model.hpp>
-#include <misc/search_schemes.hpp>
+#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/schemes/default_scheme.hpp>
 #include "test-inputs.hpp"
 
 // ############################# PATTERNS #############################
@@ -260,7 +260,7 @@ inline std::string search_scheme_text(const search_scheme_t& scheme)
     std::string text = "p=" + std::to_string(scheme.p) + " k=" + std::to_string(scheme.k) + "\n";
 
     for (const search_t& S : scheme.S) {
-        for (uint8_t search_step_t::* field : { &search_step_t::part, &search_step_t::k_min, &search_step_t::k_max }) {
+        for (uint16_t search_step_t::* field : { &search_step_t::part, &search_step_t::k_min, &search_step_t::k_max }) {
             text += "{";
             for (uint64_t j = 0; j < S.size(); j++) text += (j == 0 ? "" : ",") + std::to_string(S[j].*field);
             text += "} ";
@@ -394,7 +394,7 @@ template <typename gen_t>
 inline search_scheme_t random_complete_scheme(uint64_t k, gen_t& gen)
 {
     auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
-    search_scheme_t scheme { .k = uint8_t(k), .p = uniform(1, zero_one_scheme(k).p), .S = {} };
+    search_scheme_t scheme { .k = uint16_t(k), .p = uniform(1, zero_one_scheme(k).p), .S = {} };
     const uint64_t p = scheme.p;
 
     // returns a random order of the parts, in which each part after the first is adjacent to the parts before it
@@ -419,7 +419,7 @@ inline search_scheme_t random_complete_scheme(uint64_t k, gen_t& gen)
         for (uint64_t part : random_order()) {
             k_max = uniform(k_max, k);
             if (std::bernoulli_distribution()(gen)) k_min = uniform(k_min, k_max);
-            S.push_back({ uint8_t(part), uint8_t(k_min), uint8_t(k_max) });
+            S.push_back({ uint16_t(part), uint16_t(k_min), uint16_t(k_max) });
         }
 
         scheme.S.push_back(std::move(S));
@@ -428,7 +428,7 @@ inline search_scheme_t random_complete_scheme(uint64_t k, gen_t& gen)
     for_each_error_distribution(2 * p - 1, k, [&](const std::vector<uint64_t>& errors) {
         for (const search_t& S : scheme.S) if (search_accepts(S, counted_errors(S, errors))) return;
         search_t S;
-        for (uint64_t part : random_order()) S.push_back({ uint8_t(part), 0, 0 });
+        for (uint64_t part : random_order()) S.push_back({ uint16_t(part), 0, 0 });
         const std::vector<uint64_t> counted = counted_errors(S, errors);
         uint64_t sum = 0;
 
@@ -444,28 +444,35 @@ inline search_scheme_t random_complete_scheme(uint64_t k, gen_t& gen)
 }
 
 /**
- * @brief draws a search scheme for k errors: min-u, pigeonhole, suffix filter, 01 or (for k <= max_random_scheme_errors)
- *        a random complete scheme (see random_complete_scheme), each with the same probability, and its mirror (see
- *        mirrored_scheme) with probability 1/2
+ * @brief draws a search scheme for k errors: the default scheme, balance, pigeonhole, suffix filter, 01, the scheme for k
+ *        of a random family of search_scheme_families that has one (else the default scheme) or (for k <=
+ *        max_random_scheme_errors) a random complete scheme (see random_complete_scheme), each with the same
+ *        probability
  * @param k the number of errors
  * @param gen random number generator
  */
 template <typename gen_t>
 inline search_scheme_t random_search_scheme(uint64_t k, gen_t& gen)
 {
-    enum scheme_kind_t : uint64_t { min_u, pigeon_hole, suffix_filter, zero_one, random_complete, num_kinds };
+    enum scheme_kind_t : uint64_t { defaults, balance, pigeon_hole, suffix_filter, zero_one, table, random_complete, num_kinds };
     const uint64_t max_kind = k <= max_random_scheme_errors ? num_kinds - 1 : random_complete - 1;
     search_scheme_t scheme;
+    // the families of search schemes given as tables with a scheme for k errors
+    std::vector<const search_scheme_family_t*> families;
+    for (const search_scheme_family_t& family : search_scheme_families) if (has_table_scheme(family, k)) families.push_back(&family);
 
     switch (scheme_kind_t(std::uniform_int_distribution<uint64_t>(0, max_kind)(gen))) {
-        case min_u: scheme = min_u_scheme(k); break;
+        case defaults: scheme = default_scheme(k); break;
+        case table: scheme = families.empty() ? default_scheme(k)
+            : table_scheme(*families[std::uniform_int_distribution<uint64_t>(0, families.size() - 1)(gen)], k); break;
+        case balance: scheme = balance_scheme(k); break;
         case pigeon_hole: scheme = pigeon_hole_scheme(k); break;
         case suffix_filter: scheme = suffix_filter_scheme(k); break;
         case zero_one: scheme = zero_one_scheme(k); break;
         default: scheme = random_complete_scheme(k, gen); break;
     }
 
-    return std::bernoulli_distribution()(gen) ? mirrored_scheme(scheme) : scheme;
+    return scheme;
 }
 
 /**
@@ -486,14 +493,14 @@ inline search_scheme_t randomly_changed_scheme(search_scheme_t scheme, gen_t& ge
 
     switch (change_t(uniform(0, num_changes - 1))) {
         case permuted_parts: {
-            std::vector<uint8_t> parts;
+            std::vector<uint16_t> parts;
             for (const search_step_t& s : S) parts.push_back(s.part);
             std::shuffle(parts.begin(), parts.end(), gen);
             for (uint64_t j = 0; j < S.size(); j++) S[j].part = parts[j];
             break;
         }
         case swapped_bounds: std::swap(step.k_min, step.k_max); break;
-        default: (std::bernoulli_distribution()(gen) ? step.k_min : step.k_max) = uint8_t(uniform(0, scheme.k)); break;
+        default: (std::bernoulli_distribution()(gen) ? step.k_min : step.k_max) = uint16_t(uniform(0, scheme.k)); break;
     }
 
     return scheme;

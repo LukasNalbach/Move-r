@@ -72,8 +72,7 @@ inline constexpr uint64_t clock_overhead_reps = uint64_t { 1 } << 18;
 
 // the measured pattern lengths up to 96, then the powers of two from first_doubled_pattern_length
 // (measurement setup, see pattern_lengths)
-inline constexpr uint64_t small_pattern_lengths[] = { 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64,
-    96 };
+inline constexpr uint64_t small_pattern_lengths[] = { 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 96 };
 inline constexpr uint64_t first_doubled_pattern_length = 128;
 
 // the multiplier of the xorshift64* generator (Vigna, "An experimental exploration of Marsaglia's xorshift

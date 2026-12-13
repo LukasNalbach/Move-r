@@ -63,7 +63,6 @@ void move_r<support>::assign_from(move_r_t&& other)
     _SA_run_pos = std::forward<move_r_t>(other)._SA_run_pos; _SA_run = std::forward<move_r_t>(other)._SA_run;
     _SA_rlz = std::forward<move_r_t>(other)._SA_rlz; _seq_data = std::forward<move_r_t>(other)._seq_data;
     _revert_starts = std::forward<move_r_t>(other)._revert_starts;
-    _distinct_substrings = std::forward<move_r_t>(other)._distinct_substrings;
     _rlbwt_from_cache = other._rlbwt_from_cache;
     _plcp_row_width = other._plcp_row_width;
 }
@@ -436,6 +435,7 @@ inline uint64_t move_r<support>::map_symbol(sym_t sym) const
     if (!symbols_remapped) return symbol_idx(sym);
 
     uint64_t value = symbol_idx(sym);
+
     if (value == std::numeric_limits<uint64_t>::max()) {
         // UINT64_MAX is not marked in _alphabet and has the largest rank (see _alphabet_has_max)
         if (!_alphabet_has_max) return 0;
@@ -546,6 +546,7 @@ void move_r<support>::serialize(std::ostream& out) const
     out.write((char*) &a_, sizeof(uint16_t));
     out.write((char*) &byte_alphabet, 1);
     out.write((char*) &symbols_remapped, 1);
+
     if (symbols_remapped) {
         if (byte_alphabet) {
             out.write((char*) &_map_int[0], 256);
@@ -614,6 +615,7 @@ void move_r<support>::load(std::istream& in)
     a = a_;
     in.read((char*) &byte_alphabet, 1);
     in.read((char*) &symbols_remapped, 1);
+
     if (symbols_remapped) {
         if (byte_alphabet) {
             _map_int.resize(256);

@@ -33,8 +33,8 @@
 #define MOVE_R_BENCH_MOVE_R_BENCH_INDEXES_HPP
 
 #include "framework.hpp"
-#include <misc/index_cli.hpp>
-#include <misc/pattern_reader.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/pattern_reader.hpp>
 #include <BitsUtil.cpp>
 #include <DynRleForRlbwt.hpp>
 #include <DynSuccForRindex.hpp>

@@ -76,8 +76,7 @@ TEST(test_move_r, construction)
     run_fuzz("move-r", { { "construction", [](uint64_t) {
         auto run = [&]<typename sym_t>() {
             if constexpr (sizeof(sym_t) > sizeof(uint8_t)) {
-                const integer_alphabet<uint64_t> alphabet = random_integer_alphabet<uint64_t>(1, max_input_size, gen,
-                    max_value_of<sym_t>());
+                const integer_alphabet<uint64_t> alphabet = random_integer_alphabet<uint64_t>(1, max_input_size, gen, max_value_of<sym_t>());
                 std::vector<uint64_t> values = random_text<std::vector<uint64_t>>(min_input_size, max_input_size,
                     alphabet.sigma, alphabet, gen);
                 std::vector<sym_t> input;

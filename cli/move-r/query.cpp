@@ -37,16 +37,16 @@
 #include <vector>
 
 #include <ips2ra.hpp>
-#include <misc/alignment_output_cli.hpp>
+#include <cli/alignment_output_cli.hpp>
 #include <misc/cli_help.hpp>
 #include <misc/fasta.hpp>
 #include <misc/files.hpp>
-#include <misc/index_cli.hpp>
+#include <cli/index_cli.hpp>
 #include <misc/memory.hpp>
-#include <misc/move_r_cli.hpp>
-#include <misc/parallel_patterns.hpp>
-#include <misc/pattern_reader.hpp>
-#include <misc/query_cli.hpp>
+#include <cli/move_r_cli.hpp>
+#include <cli/parallel_patterns.hpp>
+#include <cli/pattern_reader.hpp>
+#include <cli/query_cli.hpp>
 #include <move_r/move_r.hpp>
 
 #include "modes.hpp"

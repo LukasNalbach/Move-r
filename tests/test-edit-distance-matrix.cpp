@@ -36,8 +36,8 @@
 
 #include <gtest/gtest.h>
 
-#include <data_structures/edit_distance_matrix.hpp>
-#include <misc/apm.hpp>
+#include <move_rb/apm/edit_distance_matrix.hpp>
+#include <move_rb/apm/query.hpp>
 #include "test-inputs.hpp"
 #include "test-patterns.hpp"
 #include <misc/utils.hpp>
@@ -300,12 +300,14 @@ static void for_random_input_type(uint64_t i, verify_t verify)
 TEST(test_edit_distance_matrix, matrix)
 {
     run_fuzz("edit-distance-matrix", { { "matrix", [](uint64_t i) { for_random_input_type(i, [](auto& input) {
-        switch (std::uniform_int_distribution<int32_t>(0, 4)(gen)) {
+        switch (std::uniform_int_distribution<int32_t>(0, 6)(gen)) {
             case 0: verify_edit_distance_matrix<uint64_t>(input, gen); break;
             case 1: verify_edit_distance_matrix<uint128_t>(input, gen); break;
             case 2: verify_edit_distance_matrix<wide_word<256>>(input, gen); break;
             case 3: verify_edit_distance_matrix<wide_word<512>>(input, gen); break;
-            default: verify_edit_distance_matrix<wide_word<1024>>(input, gen); break;
+            case 4: verify_edit_distance_matrix<wide_word<1024>>(input, gen); break;
+            case 5: verify_edit_distance_matrix<wide_word<2048>>(input, gen); break;
+            default: verify_edit_distance_matrix<wide_word<4096>>(input, gen); break;
         }
     }); }, true } }, fuzz_iterations(num_iterations_matrix), &max_input_size, min_fuzz_input_size);
 }

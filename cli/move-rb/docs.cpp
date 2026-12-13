@@ -36,10 +36,10 @@
 #include <string>
 
 #include <misc/cli_help.hpp>
-#include <misc/docs_query_cli.hpp>
-#include <misc/index_cli.hpp>
-#include <misc/move_rb_cli.hpp>
-#include <misc/query_cli.hpp>
+#include <move_rb/documents/docs_query_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_rb_cli.hpp>
+#include <cli/query_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "modes.hpp"

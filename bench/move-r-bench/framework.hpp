@@ -39,9 +39,9 @@
 #include <limits>
 #include <string_view>
 #include <misc/files.hpp>
-#include <misc/index_cli.hpp>
+#include <cli/index_cli.hpp>
 #include <misc/parse.hpp>
-#include <misc/pattern_reader.hpp>
+#include <cli/pattern_reader.hpp>
 #include <move_r/move_r.hpp>
 #include <omp.h>
 #include <string>
@@ -161,8 +161,7 @@ void preprocess_input()
         constexpr uint64_t max_distinct_chars = num_byte_values - min_valid_uchar - 1;
 
         if (alphabet_size - 1 > max_distinct_chars) {
-            std::cout << "Error: the input contains more than " << max_distinct_chars << " distinct characters"
-                      << std::endl;
+            std::cout << "Error: the input contains more than " << max_distinct_chars << " distinct characters" << std::endl;
         }
 
         chars_remapped = true;

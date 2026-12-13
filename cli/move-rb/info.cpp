@@ -34,9 +34,9 @@
 
 #include <misc/cli_help.hpp>
 #include <misc/files.hpp>
-#include <misc/index_cli.hpp>
-#include <misc/move_r_cli.hpp>
-#include <misc/move_rb_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_r_cli.hpp>
+#include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "modes.hpp"
@@ -79,8 +79,7 @@ void print_info(const move_rb<support>& index, uint64_t index_bytes)
     index.add_parameters(facts);
     facts.new_line();
     facts.add(alphabet_description(index.forward_index().byte_alphabet, index.forward_index().alphabet_in_input_order()));
-    print_index_info(facts, "index", index_bytes, index.input_size(), [&] { index.log_data_structure_sizes(); },
-        modes);
+    print_index_info(facts, "index", index_bytes, index.input_size(), [&] { index.log_data_structure_sizes(); }, modes);
 }
 
 } // namespace

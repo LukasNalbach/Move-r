@@ -64,18 +64,16 @@ inline void move_r<support>::init_phi_inv_at_run_start(uint64_t x, uint64_t& s, 
 }
 
 template <move_r_support support>
-inline void move_r<support>::init_phi_inv(
-    uint64_t b, uint64_t e,
-    uint64_t& s, uint64_t& s_,
-    uint64_t hat_b_ap_y, int64_t y) const requires(has_locate_move)
+inline void move_r<support>::init_phi_inv(const backward_search_state_t& bs, uint64_t& s, uint64_t& s_) const
+    requires(has_locate_move)
 {
     // SA[b] = SA[M_LF.p[\hat{b}'_y]] - (y + 1)
-    init_phi_inv_at_run_start(hat_b_ap_y, s, s_);
-    s -= y + 1;
+    init_phi_inv_at_run_start(bs.hat_b_ap_y, s, s_);
+    s -= bs.y + 1;
 
     // if b < e and s < M_Phi_inv.p[s_], an input interval before the s_-th one contains s; find it with an
     // exponential search to the left
-    if (b < e && s < M_Phi_inv().p(s_)) {
+    if (bs.b < bs.e && s < M_Phi_inv().p(s_)) {
         s_ = exp_search_max_leq<LEFT>(s, 0, s_, [&](uint64_t x) { return M_Phi_inv().p(x); });
     }
 }
@@ -146,10 +144,10 @@ inline void move_r<support>::query_context_t::ensure_be()
     if (be_valid) return;
     // for M_LF in ELIAS_FANO, turn the offsets b,e within their input intervals b_,e_ into positions
     if constexpr (mlf_enc == ELIAS_FANO) {
-        b = idx->M_LF().pos(b_, b);
-        e = idx->M_LF().pos(e_, e);
+        bs.b = idx->M_LF().pos(bs.b_, bs.b);
+        bs.e = idx->M_LF().pos(bs.e_, bs.e);
     }
-    set_pos(b);
+    set_pos(bs.b);
     be_valid = true;
 }
 
@@ -160,20 +158,21 @@ bool move_r<support>::query_context_t::prepend(sym_t sym)
     // for M_LF in ELIAS_FANO, turn the positions b,e back into offsets within their input intervals b_,e_
     if constexpr (mlf_enc == ELIAS_FANO) {
         if (be_valid) {
-            b -= idx->M_LF().p(b_);
-            e -= idx->M_LF().p(e_);
+            bs.b -= idx->M_LF().p(bs.b_);
+            bs.e -= idx->M_LF().p(bs.e_);
             be_valid = false;
         }
     }
 
-    query_context_t ctx_old = *this;
+    // a step that fails leaves the state undefined, so it is restored
+    const backward_search_state_t bs_old = bs;
 
-    if (idx->backward_search_step(sym, b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z)) {
+    if (idx->backward_search_step(sym, bs)) {
         l++;
         be_valid = false; // b,e reconstructed lazily by ensure_be()
         return true;
     } else {
-        *this = ctx_old;
+        bs = bs_old;
         return false;
     }
 }
@@ -184,21 +183,21 @@ inline uint64_t move_r<support>::query_context_t::next_occ() requires(supports_m
     ensure_be(); // on the first call after a prepend, computes b and e and sets the next position to report to b
 
     if constexpr (has_SA_rlz) {
-        if (dec.pos() == b) [[unlikely]] {
+        if (dec.pos() == bs.b) [[unlikely]] {
             // compute the suffix array value at b
-            dec.set_value(idx->SA_run_start(hat_b_ap_y) - (y + 1));
-            dec.set_pos(b + 1);
+            dec.set_value(idx->SA_run_start(bs.hat_b_ap_y) - (bs.y + 1));
+            dec.set_pos(bs.b + 1);
 
             // check if there is more than one occurrence
-            if (b < e) dec.init_right(dec.pos());
+            if (bs.b < bs.e) dec.init_right(dec.pos());
             return dec.value();
         } else {
             return dec.next();
         }
     } else {
-        if (phi.i == b) [[unlikely]] {
+        if (phi.i == bs.b) [[unlikely]] {
             // compute the suffix array value at b
-            idx->init_phi_inv(b, e, phi.s, phi.s_, hat_b_ap_y, y);
+            idx->init_phi_inv(bs, phi.s, phi.s_);
         } else {
             idx->M_Phi_inv().move(phi.s, phi.s_);
         }
@@ -209,7 +208,7 @@ inline uint64_t move_r<support>::query_context_t::next_occ() requires(supports_m
 }
 
 template <move_r_support support>
-inline uint64_t move_r<support>::query_context_t::one_occ() const requires(supports_locate) { return idx->SA_run_start(hat_b_ap_y) - (y + 1); }
+inline uint64_t move_r<support>::query_context_t::one_occ() const requires(supports_locate) { return idx->SA_run_start(bs.hat_b_ap_y) - (bs.y + 1); }
 
 template <move_r_support support>
 std::vector<uint48_t> move_r<support>::query_context_t::locate() requires(supports_multiple_locate)
@@ -227,30 +226,30 @@ void move_r<support>::query_context_t::locate(report_fnc_t report) requires(supp
     ensure_be(); // on the first call after a prepend, computes b and e and sets the next position to report to b
 
     if constexpr (has_SA_rlz) {
-        if (dec.pos() == b) [[unlikely]] {
+        if (dec.pos() == bs.b) [[unlikely]] {
             // compute the suffix array value at b
-            dec.set_value(idx->SA_run_start(hat_b_ap_y) - (y + 1));
-            report(b, dec.value());
-            dec.set_pos(b + 1);
+            dec.set_value(idx->SA_run_start(bs.hat_b_ap_y) - (bs.y + 1));
+            report(bs.b, dec.value());
+            dec.set_pos(bs.b + 1);
 
             // check if there is more than one occurrence
-            if (b < e) [[likely]] dec.init_right(b + 1);
+            if (bs.b < bs.e) [[likely]] dec.init_right(bs.b + 1);
         }
 
         // compute the remaining occurrences SA(b,e]
-        if (dec.pos() <= e) [[likely]] {
-            dec.report_right(e, report);
+        if (dec.pos() <= bs.e) [[likely]] {
+            dec.report_right(bs.e, report);
         }
     } else if constexpr (has_locate_move) {
         // compute the suffix array value at b
-        if (phi.i == b) [[unlikely]] {
-            idx->init_phi_inv(b, e, phi.s, phi.s_, hat_b_ap_y, y);
+        if (phi.i == bs.b) [[unlikely]] {
+            idx->init_phi_inv(bs, phi.s, phi.s_);
             report(phi.i, phi.s);
             phi.i++;
         }
 
         // compute the remaining occurrences SA(b,e]
-        while (phi.i <= e) {
+        while (phi.i <= bs.e) {
             idx->M_Phi_inv().move(phi.s, phi.s_);
             report(phi.i, phi.s);
             phi.i++;
@@ -259,32 +258,27 @@ void move_r<support>::query_context_t::locate(report_fnc_t report) requires(supp
 }
 
 template <move_r_support support>
-inline void move_r<support>::init_backward_search(
-    uint64_t& b, uint64_t& b_,
-    uint64_t& e, uint64_t& e_,
-    uint64_t& hat_b_ap_y, int64_t& y,
-    uint64_t& hat_e_ap_z, int64_t& z) const
+inline auto move_r<support>::empty_backward_search() const -> backward_search_state_t
 {
     // the full suffix array interval [0, n-1]
-    b_ = 0;
-    b = 0;
-    e_ = r_ - 1;
-    if constexpr (mlf_enc == CACHE_LINES) e = M_LF().p(r_) - 1;
-    else e = M_LF().len(r_ - 1) - 1;
-    hat_b_ap_y = 0;
-    y = -1;
-    hat_e_ap_z = r_ - 1;
-    z = -1;
+    backward_search_state_t bs;
+    bs.b_ = 0;
+    bs.b = 0;
+    bs.e_ = r_ - 1;
+    if constexpr (mlf_enc == CACHE_LINES) bs.e = M_LF().p(r_) - 1;
+    else bs.e = M_LF().len(r_ - 1) - 1;
+    bs.hat_b_ap_y = 0;
+    bs.y = -1;
+    bs.hat_e_ap_z = r_ - 1;
+    bs.z = -1;
+    return bs;
 }
 
 template <move_r_support support>
-inline bool move_r<support>::backward_search_step_mapped(
-    uint64_t i_sym,
-    uint64_t& b, uint64_t& b_,
-    uint64_t& e, uint64_t& e_,
-    uint64_t& hat_b_ap_y, int64_t& y,
-    uint64_t& hat_e_ap_z, int64_t& z) const
+inline bool move_r<support>::backward_search_step_mapped(uint64_t i_sym, backward_search_state_t& bs) const
 {
+    auto& [b, e, b_, e_, hat_b_ap_y, hat_e_ap_z, y, z] = bs;
+
     // if sym does not occur in L', then P[i..m] does not occur in T
     if (i_sym == 0) [[unlikely]] return false;
 
@@ -316,6 +310,7 @@ inline bool move_r<support>::backward_search_step_mapped(
 
     /* all suffixes in [b, e] start with P[i+1..m] and are preceded by P[i] in T, so the suffixes in [LF(b), LF(e)]
        are the suffixes starting with P[i..m]; b <- LF(b), e <- LF(e) */
+
     if (b_ == e_) {
         if (b == e) {
             LF_step(b, b_);
@@ -344,39 +339,30 @@ template <move_r_support support>
 template <typename sym_t>
 uint64_t move_r<support>::count(move_r_pattern_view<sym_t> P) const
 {
-    uint64_t b_, b, e_, e, hat_b_ap_y, hat_e_ap_z;
-    int64_t y, z;
-    init_backward_search(b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z);
-    int64_t i = int64_t(P.size()) - 1;
+    backward_search_state_t bs = empty_backward_search();
 
-    for (; i >= 0; i--) {
-        if (!backward_search_step(P[i], b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z)) {
-            return 0;
-        }
+    for (int64_t i = int64_t(P.size()) - 1; i >= 0; i--) {
+        if (!backward_search_step(P[i], bs)) return 0;
     }
 
     // e - b + 1 (M_LF in ELIAS_FANO: computed from the input intervals and the offsets, see move_data_structure::distance)
-    if constexpr (mlf_enc == CACHE_LINES) return e - b + 1;
-    else return M_LF().distance(b_, b, e_, e) + 1;
+    if constexpr (mlf_enc == CACHE_LINES) return bs.e - bs.b + 1;
+    else return M_LF().distance(bs.b_, bs.b, bs.e_, bs.e) + 1;
 }
 
 template <move_r_support support>
 template <typename report_fnc_t, typename sym_t>
 void move_r<support>::locate(move_r_pattern_view<sym_t> P, report_fnc_t report) const requires(supports_multiple_locate)
 {
-    uint64_t b_, b, e_, e, hat_b_ap_y, hat_e_ap_z;
-    int64_t y, z;
-    init_backward_search(b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z);
-    int64_t i = int64_t(P.size()) - 1;
+    backward_search_state_t bs = empty_backward_search();
 
-    for (; i >= 0; i--) {
-        if (!backward_search_step(P[i], b, b_, e, e_, hat_b_ap_y, y, hat_e_ap_z, z)) {
-            return;
-        }
+    for (int64_t i = int64_t(P.size()) - 1; i >= 0; i--) {
+        if (!backward_search_step(P[i], bs)) return;
     }
 
     // with M_LF in ELIAS_FANO, compute the positions b and e from their input intervals and offsets
-    if constexpr (mlf_enc == ELIAS_FANO) { b = M_LF().pos(b_, b); e = M_LF().pos(e_, e); }
+    if constexpr (mlf_enc == ELIAS_FANO) { bs.b = M_LF().pos(bs.b_, bs.b); bs.e = M_LF().pos(bs.e_, bs.e); }
+    const auto& [b, e, b_, e_, hat_b_ap_y, hat_e_ap_z, y, z] = bs;
 
     if constexpr (has_SA_rlz) {
         uint64_t s = SA_run_start(hat_b_ap_y) - (y + 1);
@@ -390,7 +376,7 @@ void move_r<support>::locate(move_r_pattern_view<sym_t> P, report_fnc_t report) 
         }
     } else if constexpr (has_locate_move) {
         uint64_t s, s_;
-        init_phi_inv(b, e, s, s_, hat_b_ap_y, y);
+        init_phi_inv(bs, s, s_);
         report(b, s);
 
         if (b < e) {

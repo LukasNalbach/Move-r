@@ -87,8 +87,7 @@ public:
      * @param num_threads the number of threads
      */
     template <typename read_t>
-    symbol_groups(const read_t& read, uint64_t n, uint64_t group_size, const std::vector<bool>& stored,
-        uint64_t num_threads)
+    symbol_groups(const read_t& read, uint64_t n, uint64_t group_size, const std::vector<bool>& stored, uint64_t num_threads)
     {
         log_group_size = uint8_t(std::bit_width(group_size) - 1);
         const uint64_t sigma = stored.size();

@@ -32,8 +32,8 @@
 #include <stdexcept>
 #include <string>
 
-#include <misc/move_rb_cli.hpp>
-#include <misc/revert_cli.hpp>
+#include <cli/move_rb_cli.hpp>
+#include <cli/revert_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "modes.hpp"

@@ -49,20 +49,20 @@
 #include <data_structures/plain_bit_vector.hpp>
 #include <data_structures/elias_fano_bit_vector.hpp>
 #include <data_structures/rank_select_set.hpp>
-#include <data_structures/blocked_positions.hpp>
+#include <data_structures/context_tables/increasing_positions.hpp>
 #include <data_structures/wavelet_tree_prefix_sum.hpp>
 #include <data_structures/pred_succ_occ.hpp>
 #include <data_structures/symbol_groups.hpp>
 #include <data_structures/pred_succ_block.hpp>
 #include <data_structures/interleaved_bit_aligned_vectors.hpp>
 #include <data_structures/uint_bytes_array.hpp>
-#include <data_structures/document_map.hpp>
+#include <data_structures/documents/document_map.hpp>
 #include <misc/utils.hpp>
 #include <misc/parse.hpp>
 #include <misc/portable_layout.hpp>
 #include "test-inputs.hpp"
 #include <misc/log.hpp>
-#include <misc/pattern_reader.hpp>
+#include <cli/pattern_reader.hpp>
 #include <misc/temp_files.hpp>
 #include "test-fuzz.hpp"
 
@@ -253,11 +253,11 @@ static void verify_uint_bytes_array(uint64_t max_size)
 }
 
 /**
- * @brief verifies blocked_positions built from random increasing positions (with gaps that fit into 16 or 32 bits or
+ * @brief verifies increasing_positions built from random increasing positions (with gaps that fit into 16 or 32 bits or
  *        not) against naive references, before and after serialize/load
  * @param max_size maximum number of positions
  */
-static void verify_blocked_positions(uint64_t max_size)
+static void verify_increasing_positions(uint64_t max_size)
 {
     const uint64_t num = random_log_uniform_size(1, max_size, gen);
     const uint64_t max_position = (uint64_t { 1 } << (8 * sizeof(uint48_t))) - 1;
@@ -271,11 +271,11 @@ static void verify_blocked_positions(uint64_t max_size)
         position += 1 + gen() % max_gap;
     }
 
-    blocked_positions built(values);
-    blocked_positions loaded;
+    increasing_positions built(values);
+    increasing_positions loaded;
     serialize_and_load(built, loaded);
 
-    for (const blocked_positions* seq : { &built, &loaded }) {
+    for (const increasing_positions* seq : { &built, &loaded }) {
         ASSERT_EQ(seq->size(), num);
 
         for (uint64_t i = 0; i < num; i++) {
@@ -486,8 +486,7 @@ static void verify_wavelet_tree_prefix_sum(gen_t& gen, uint64_t max_size)
             for (uint64_t k = i; k < j; k++) if (syms[k] < c) expected += weights[k];
 
             EXPECT_EQ(index.smaller(i, j, c), expected)
-                << name << ": n " << n << ", sigma " << sigma << ", range [" << i << "," << j
-                << "), symbol " << c;
+                << name << ": n " << n << ", sigma " << sigma << ", range [" << i << "," << j << "), symbol " << c;
         }
     };
 
@@ -580,8 +579,7 @@ static void verify_pred_succ_occ(gen_t& gen, uint64_t max_size)
         // pso_sigma_per_frequent_symbol), the others from the whole alphabet
         for (uint64_t i = 0; i < n; i++) {
             input[i] = uint32_t(i % pso_frequent_symbol_period == 0
-                ? sym_distrib(gen) % std::max<uint64_t>(min_sigma, sigma / pso_sigma_per_frequent_symbol)
-                : sym_distrib(gen));
+                ? sym_distrib(gen) % std::max<uint64_t>(min_sigma, sigma / pso_sigma_per_frequent_symbol) : sym_distrib(gen));
         }
     }
 
@@ -834,7 +832,7 @@ static void verify_parse_double()
 }
 
 /**
- * @brief checks a document_map of random ranges (gaps up to 2^48, see verify_blocked_positions) against a binary search
+ * @brief checks a document_map of random ranges (gaps up to 2^48, see verify_increasing_positions) against a binary search
  *        over the starting positions, before and after serialize/load; with probability 1 /
  *        invalid_document_map_inverse_probability the starting positions are not strictly increasing or a range has no
  *        document, and the construction must throw std::invalid_argument;
@@ -859,6 +857,7 @@ static void verify_document_map(uint64_t max_size)
     // a number of ids around the limit or below it
     const uint64_t num_ids = gen() % 2 == 0 ? document_map::max_num_ids - 1 + uniform(0, 2)
         : random_log_uniform_size(1, document_map::max_num_ids, gen);
+
     if (num_ids > document_map::max_num_ids) {
         EXPECT_THROW(document_map::check_num_ids(num_ids, "documents"), std::length_error);
     } else {
@@ -940,10 +939,10 @@ TEST(test_data_structures, uint_bytes_array)
     }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 
-TEST(test_data_structures, blocked_positions)
+TEST(test_data_structures, increasing_positions)
 {
-    run_fuzz("blocked-positions", {
-        { "verify", [](uint64_t) { verify_blocked_positions(max_input_size); }, true },
+    run_fuzz("increasing-positions", {
+        { "verify", [](uint64_t) { verify_increasing_positions(max_input_size); }, true },
     }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 
@@ -999,8 +998,7 @@ constexpr uint64_t sample_dir_bits = 2, sample_kind_bits = 8 - sample_dir_bits, 
 
 // a packed struct with fields that share a byte and fields that cross 64-bit words
 struct __attribute__((packed)) gcc_sample_layout_t {
-    uint64_t d : sample_dir_bits, t : sample_kind_bits, o : sample_value_bits, i : sample_value_bits,
-        x : sample_value_bits;
+    uint64_t d : sample_dir_bits, t : sample_kind_bits, o : sample_value_bits, i : sample_value_bits, x : sample_value_bits;
 };
 
 } // namespace

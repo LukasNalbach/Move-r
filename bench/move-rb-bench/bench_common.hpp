@@ -46,11 +46,11 @@
 #include <vector>
 
 #include <malloc_count.h>
-#include <misc/index_cli.hpp>
+#include <cli/index_cli.hpp>
 #include <misc/measurement.hpp>
 #include <misc/parse.hpp>
-#include <misc/pattern_reader.hpp>
-#include <misc/search_schemes.hpp>
+#include <cli/pattern_reader.hpp>
+#include <move_rb/apm/schemes/default_scheme.hpp>
 
 #include "indexes/columba_capi.hpp"
 
@@ -99,12 +99,12 @@ inline std::vector<std::string> split_csv(const std::string& list)
 // returns whether name is the name of a built-in search scheme (see search_scheme_of)
 inline bool is_search_scheme_name(const std::string& name)
 {
-    return name == "pigeon_hole" || name == "suffix_filter" || name == "min_u" || name == "01";
+    return name == "default" || name == "balance" || name == "pigeon_hole" || name == "suffix_filter" || name == "01";
 }
 
 /**
  * @brief returns a built-in search scheme for k errors
- * @param name pigeon_hole, suffix_filter, 01 or min_u (any other name: min_u)
+ * @param name default, balance, pigeon_hole, suffix_filter or 01 (any other name: default)
  * @param k the number of errors
  */
 inline search_scheme_t search_scheme_of(const std::string& name, int64_t k)
@@ -112,7 +112,7 @@ inline search_scheme_t search_scheme_of(const std::string& name, int64_t k)
     if (name == "pigeon_hole")   return pigeon_hole_scheme(k);
     if (name == "suffix_filter") return suffix_filter_scheme(k);
     if (name == "01")            return zero_one_scheme(k);
-    return min_u_scheme(k);
+    return default_scheme(k);
 }
 
 // the measurement file (-m)
@@ -268,8 +268,7 @@ inline void write_result_line(const std::string& algo, const std::string& text, 
  * @param m is set to the pattern length
  * @return whether the patterns have been read
  */
-inline bool read_pattern_file(const std::string& path, uint64_t max_patterns, std::vector<std::string>& patterns,
-    uint64_t& m)
+inline bool read_pattern_file(const std::string& path, uint64_t max_patterns, std::vector<std::string>& patterns, uint64_t& m)
 {
     direct_ifstream file(path, std::ios::binary);
 
@@ -298,8 +297,7 @@ inline bool read_pattern_file(const std::string& path, uint64_t max_patterns, st
     drop_from_page_cache(path, true);
 
     if (!complete) {
-        std::cerr << "warning: " << path << " is truncated (expected " << num_patterns << " x " << m
-                  << " bytes); skipping" << std::endl;
+        std::cerr << "warning: " << path << " is truncated (expected " << num_patterns << " x " << m << " bytes); skipping" << std::endl;
         return false;
     }
 
@@ -390,8 +388,7 @@ inline int32_t columba_meta_width_bytes(const std::string& base)
  * @param measure called with the columba_api_t of the plugin
  */
 template <typename measure_fnc_t>
-void with_columba_plugin(const std::string& base, const std::string& plugin_base, const char* api_symbol,
-    measure_fnc_t measure)
+void with_columba_plugin(const std::string& base, const std::string& plugin_base, const char* api_symbol, measure_fnc_t measure)
 {
     const int32_t width = columba_meta_width_bytes(base);
     if (width == 0) std::cerr << "warning: cannot read " << base << ".meta; defaulting to the 64-bit plugin" << std::endl;

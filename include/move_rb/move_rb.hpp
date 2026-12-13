@@ -41,21 +41,23 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <variant>
 #include <tsl/sparse_set.h>
 
-#include <data_structures/context_tables.hpp>
-#include <data_structures/document_array.hpp>
+#include <data_structures/context_tables/context_tables.hpp>
+#include <data_structures/documents/document_array.hpp>
 #include <data_structures/elias_fano_bit_vector.hpp>
 #include <move_r/move_r.hpp>
 // search schemes, apm_params_t and query_support_t
-#include <misc/apm.hpp>
+#include <move_rb/apm/query.hpp>
 #include <data_structures/fasta_sequence_data.hpp>
 
 // approximate pattern matching with the Hamming distance on a bidirectional index idx_t
 template <typename idx_t> class apm_hamming;
 
-// approximate pattern matching with the edit distance on a bidirectional index idx_t
-template <typename idx_t> class apm_edit;
+// approximate pattern matching with the edit distance on a bidirectional index idx_t, with search contexts that
+// store suffix array samples (query_support = LOCATE) or not (COUNT)
+template <typename idx_t, query_support_t query_support> class apm_edit;
 
 /**
  * @brief returns the name of the file an index is stored in: <base>.move-rb<support suffix>
@@ -97,7 +99,7 @@ class move_rb {
     public:
 
     template <typename> friend class apm_hamming;
-    template <typename> friend class apm_edit;
+    template <typename, query_support_t> friend class apm_edit;
 
     // ############################# TYPES, CONSTANTS AND PARAMETERS #############################
 
@@ -225,9 +227,6 @@ protected:
        extension symbol; LF maps [b, e] to the dir-interval of the extended context */
     struct prime_tuple_t { uint64_t b, e, b_, e_; };
 
-    // empty member type; the tag makes the types of the [[no_unique_address]] members distinct
-    template <uint8_t tag> struct absent_t { };
-
     // indices of the fields of an SA-sample (see sample_info_pack_t) in the samples of the context tables; the
     // tables store the sample of a context only if its interval contains no SA-sample of the index (see
     // sample_at_run_boundary)
@@ -239,7 +238,7 @@ protected:
         uint64_t b_R; // left limit of the suffix array interval of the reversed pattern
         uint32_t parent; // entry (in the previous level) of the pattern it was extended from
         bool stores_sample; // true <=> its interval contains no SA-sample of the index, so s is stored
-        STRING_UTILS_NO_UNIQUE_ADDRESS std::conditional_t<supports_locate, sample_info_pack_t, absent_t<3>> s;
+        STRING_UTILS_NO_UNIQUE_ADDRESS optional_member_t<supports_locate, sample_info_pack_t, 3> s;
     };
 
     // marks a non-existing entry of the context tables (see context_tables::no_entry)
@@ -285,11 +284,6 @@ protected:
     // the start positions, names and separator symbol of the sequences of a multi-sequence (FASTA) input (see
     // fasta_sequence_data); empty unless the index was built from such an input
     fasta_sequence_data _seq_data;
-
-    /* the numbers of the distinct substrings of T that contain no separator of the sequences and not the terminator:
-       [0..min(n, move_r_fwd_t::max_counted_lcp)] the number for the length L (see
-       move_r_params::counts_distinct_substrings); empty if the forward index could not count them */
-    interleaved_bit_aligned_vectors _distinct_substrings;
 
     // the search contexts of all patterns up to some length (see context_tables); empty unless requested (see
     // move_r_params::context_table_share)
@@ -408,8 +402,6 @@ protected:
     // builds idx_fwd and idx_bwd; idx_fwd is stored on disk meanwhile in the modes _pfp and _suffix_array_space
     void build_sub_indexes(build_state_t& st);
 
-    // takes the numbers of the distinct substrings counted by the forward index (see _distinct_substrings)
-    void take_distinct_substrings();
     /* takes the length of the text and the alphabet map of a FASTA file that the forward index has read once (see
        fasta_input_t::read_once) and sets the parameters of the backward index (sub_params) to read T^R with them */
     void take_fasta_read_once(build_state_t& st, move_r_params& sub_params);
@@ -601,23 +593,6 @@ public:
     // returns the size of the index in bytes
     uint64_t size_in_bytes() const;
 
-    // returns whether the index stores the numbers of the distinct substrings of each length (see distinct_substrings)
-    inline bool has_distinct_substrings() const { return !_distinct_substrings.empty(); }
-
-    /**
-     * @brief returns the number of the distinct substrings of T of length L that contain no separator of the
-     *        sequences and not the terminator (if has_distinct_substrings()); for L beyond the largest counted length,
-     *        it grows linearly by its growth at the largest counted length
-     * @param L the length
-     */
-    inline uint64_t distinct_substrings(uint64_t L) const
-    {
-        const uint64_t last = _distinct_substrings.size() - 1;
-        auto d = [&](uint64_t x) { return _distinct_substrings.template get<0, uint64_t>(x); };
-        if (L <= last) return d(L);
-        return d(last) + (L - last) * (d(last) > d(last - 1) ? d(last) - d(last - 1) : 0);
-    }
-
     /**
      * @brief logs the construction time, the peak memory usage and the construction throughput
      * @param time_construction construction time in nanoseconds
@@ -773,8 +748,10 @@ public:
     template <query_support_t query_support, typename sym_t>
     search_context_t<query_support> table_context_of(move_r_pattern_view<sym_t> P, uint64_t& matched) const;
 
-    // counts the occurrences of a NUL-terminated pattern with at most k mismatches (Hamming distance)
-    uint64_t count_hamming_dist(const char* P, const search_scheme_t& scheme) const
+    /* counts the occurrences of a NUL-terminated pattern with at most k mismatches (Hamming distance); as a template,
+       it is not instantiated with the class (see src/instantiations.cpp) */
+    template <std::same_as<char> chr_t>
+    uint64_t count_hamming_dist(const chr_t* P, const search_scheme_t& scheme) const
     { return count_hamming_dist(std::string_view(P), scheme); }
 
     /**
@@ -806,6 +783,42 @@ public:
     template <typename sym_t>
     std::vector<uint64_t> count_hamming_dist_histogram(move_r_pattern_view<sym_t> P,
         const search_scheme_t& scheme, apm_params_t params = {}) const;
+
+    /**
+     * @brief counts the occurrences of a pattern with at most k errors (edit distance) that locate_apm reports,
+     *        without computing their positions (see apm_edit::count_histogram)
+     * @tparam sym_t symbol type of the pattern
+     * @param P the pattern to search
+     * @param scheme the search scheme to use (provides k)
+     * @param params parameters of the search (see apm_params_t; without an error model)
+     * @return the number of these occurrences
+     */
+    template <typename sym_t>
+    uint64_t count_edit_dist(move_r_pattern_view<sym_t> P, const search_scheme_t& scheme,
+        apm_params_t params = {}) const;
+
+    template <typename pat_t>
+        requires(!move_r_is_pattern_view<std::remove_cvref_t<pat_t>>)
+    uint64_t count_edit_dist(const pat_t& P, const search_scheme_t& scheme, apm_params_t params = {}) const
+    { return count_edit_dist(move_r_pattern_view_t<pat_t>(P), scheme, params); }
+
+    /**
+     * @brief counts the occurrences of count_edit_dist by their numbers of errors
+     * @tparam sym_t symbol type of the pattern
+     * @param P the pattern to search
+     * @param scheme the search scheme to use (provides k)
+     * @param params parameters of the search (see apm_params_t; without an error model)
+     * @return [0..k] h[e] is the number of these occurrences with e errors
+     */
+    template <typename sym_t>
+    std::vector<uint64_t> count_edit_dist_histogram(move_r_pattern_view<sym_t> P, const search_scheme_t& scheme,
+        apm_params_t params = {}) const;
+
+    template <typename pat_t>
+        requires(!move_r_is_pattern_view<std::remove_cvref_t<pat_t>>)
+    std::vector<uint64_t> count_edit_dist_histogram(const pat_t& P, const search_scheme_t& scheme,
+        apm_params_t params = {}) const
+    { return count_edit_dist_histogram(move_r_pattern_view_t<pat_t>(P), scheme, params); }
 
     template <typename pat_t>
         requires(!move_r_is_pattern_view<std::remove_cvref_t<pat_t>>)
@@ -870,8 +883,10 @@ public:
         distance_metric_t dist_metr, apm_params_t params = {}) const
     { return locate(move_r_pattern_view_t<pat_t>(P), scheme, dist_metr, params); }
 
-    // locates a NUL-terminated pattern with at most k errors (w.r.t. dist_metr)
-    std::vector<aprx_occ_t<>> locate(const char* P, const search_scheme_t& scheme,
+    /* locates a NUL-terminated pattern with at most k errors (w.r.t. dist_metr); as a template, it is not instantiated
+       with the class (see src/instantiations.cpp) */
+    template <std::same_as<char> chr_t>
+    std::vector<aprx_occ_t<>> locate(const chr_t* P, const search_scheme_t& scheme,
         distance_metric_t dist_metr, apm_params_t params = {}) const requires(supports_multiple_locate)
     { return locate(std::string_view(P), scheme, dist_metr, params); }
 
@@ -912,9 +927,9 @@ public:
     }
 };
 
-#include <move_rb/search_context.hpp>
-#include <move_rb/locate_context.hpp>
-#include <move_rb/extend_context.hpp>
+#include <move_rb/contexts/search_context.hpp>
+#include <move_rb/contexts/locate_context.hpp>
+#include <move_rb/contexts/extend_context.hpp>
 #include <move_rb/construction/temporary_input.hpp>
 // build and build_context_tables are compiled only in the instantiation library (see move_rb/instantiations.hpp)
 #ifndef MOVE_R_DECLARATIONS_ONLY
@@ -923,10 +938,10 @@ public:
 #endif
 #include <move_rb/construction/construction.tpp>
 #include <move_rb/queries.tpp>
-#include <move_rb/load_context.tpp>
+#include <move_rb/contexts/load_context.tpp>
 #include <move_rb/move_rb.tpp>
-#include <algorithms/move_rb/apm/hamming.hpp>
-#include <algorithms/move_rb/apm/edit.hpp>
+#include <move_rb/apm/hamming.hpp>
+#include <move_rb/apm/edit.hpp>
 // the instantiations of move_rb in the instantiation library (must be included last)
 #include <move_rb/instantiations.hpp>
 

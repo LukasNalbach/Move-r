@@ -83,6 +83,7 @@ void move_r<support>::construction::preprocess_t(const std::string& T_file_name)
     /* a byte alphabet is mapped to [min_mapped_symbol()..min_mapped_symbol()+sigma-2] (by decreasing frequency, if
        reorder_alphabet is set); an integer alphabet, and a byte input with more distinct bytes than fit into that
        range, is mapped to [1..sigma-1] */
+
     if (byte_alphabet) {
         // [0..p-1][0..255] freq_thr[i_p][c] = number of occurrences of c that thread i_p has counted in T[0..n-2]
         std::vector<std::vector<uint64_t>> freq_thr(p, std::vector<uint64_t>(256, 0));

@@ -37,8 +37,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <misc/index_cli.hpp>
-#include <misc/move_rb_cli.hpp>
+#include <cli/index_cli.hpp>
+#include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
 #include <stdexcept>
 #include <string>
@@ -105,8 +105,7 @@ void print_grid(const move_rb_bench_ops::grid_t& grid)
 {
     std::cout << "\n" << (grid.locate_contexts ? "LOCATE contexts" : "COUNT contexts")
               << " | median time in ns per query, " << grid.samples << " patterns per m"
-              << " (mean, 90th percentile and maximum: see the -m file) | clock overhead of "
-              << std::fixed << std::setprecision(1)
+              << " (mean, 90th percentile and maximum: see the -m file) | clock overhead of " << std::fixed << std::setprecision(1)
               << grid.clock_overhead_ns << " ns per query subtracted\n";
 
     std::cout << std::setw(length_column_width) << "m";
@@ -119,8 +118,7 @@ void print_grid(const move_rb_bench_ops::grid_t& grid)
 
         for (uint64_t kind = 0; kind < grid.kinds.size(); kind++) {
             std::cout << std::setw(operation_column_width)
-                      << std::setprecision(grid.median_ns(kind, length) < bench_ops::one_decimal_below_ns ? 1 : 0)
-                      << grid.median_ns(kind, length);
+                      << std::setprecision(grid.median_ns(kind, length) < bench_ops::one_decimal_below_ns ? 1 : 0) << grid.median_ns(kind, length);
         }
 
         if (grid.locate_measured) {

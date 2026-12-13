@@ -36,7 +36,7 @@
 inline constexpr const char* move_rb_description = "builds and queries bidirectional move-r indexes";
 inline constexpr const char* move_rb_build_description = "builds a bidirectional index of a text";
 inline constexpr const char* move_rb_count_description
-    = "counts the occurrences of patterns with at most k mismatches (Hamming distance)";
+    = "counts the occurrences of patterns with at most k errors (Hamming or edit distance)";
 inline constexpr const char* move_rb_locate_description
     = "locates the occurrences of patterns with at most k errors (Hamming or edit distance)";
 inline constexpr const char* move_rb_revert_description = "reconstructs the text from an index";

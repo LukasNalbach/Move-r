@@ -108,8 +108,7 @@ public:
      *        (see move_r::has_run_end_samples); end_sample_index must not be called then
      */
     template <typename starts_run_fnc_t, typename len_fnc_t>
-    run_sample_positions(uint64_t num_intervals, starts_run_fnc_t starts_run, len_fnc_t len, uint64_t num_threads,
-        bool with_ends = true)
+    run_sample_positions(uint64_t num_intervals, starts_run_fnc_t starts_run, len_fnc_t len, uint64_t num_threads, bool with_ends = true)
         : num_intervals(num_intervals)
     {
         // one additional block, s.t. rank(2 * num_intervals) is in bounds
@@ -126,8 +125,7 @@ public:
             for (uint64_t x = b * intervals_per_block; x < x_end; x++) {
                 const bool starts = starts_run(x);
                 // x ends a run of length >= 2 <=> x + 1 starts a run and x is not a run of length 1
-                const bool ends_long = with_ends && (x + 1 == num_intervals || starts_run(x + 1)) &&
-                    !(starts && len(x) == 1);
+                const bool ends_long = with_ends && (x + 1 == num_intervals || starts_run(x + 1)) && !(starts && len(x) == 1);
                 const uint64_t bit = 2 * (x - b * intervals_per_block);
                 B[1 + bit / word_bits] |= (uint64_t(starts) << (bit % word_bits)) | (uint64_t(ends_long) << (bit % word_bits + 1));
             }

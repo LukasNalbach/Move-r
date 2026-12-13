@@ -38,14 +38,13 @@
 #include <string>
 #include <tuple>
 #include <stdexcept>
-#include <variant>
 #include <vector>
 
-#include <misc/apm.hpp>
+#include <move_rb/apm/query.hpp>
 #include <misc/portable_layout.hpp>
-#include <misc/index_cli.hpp>
-#include <algorithms/move_rb/apm/hamming.hpp>
-#include <algorithms/move_rb/apm/edit.hpp>
+#include <cli/index_cli.hpp>
+#include <move_rb/apm/hamming.hpp>
+#include <move_rb/apm/edit.hpp>
 
 #include <br_index.hpp>
 
@@ -72,7 +71,7 @@ class br_index_adapter {
     static constexpr bri::uchar min_text_symbol = 2;
 
     template <typename> friend class apm_hamming;
-    template <typename> friend class apm_edit;
+    template <typename, query_support_t> friend class apm_edit;
 
     struct locate_context_t;
     template <query_support_t query_support> struct extend_context_t;
@@ -161,7 +160,7 @@ class br_index_adapter {
 template <query_support_t query_support>
 struct br_index_adapter::search_context_t {
     template <typename> friend class apm_hamming;
-    template <typename> friend class apm_edit;
+    template <typename, query_support_t> friend class apm_edit;
     friend struct br_index_adapter::locate_context_t;
     template <query_support_t> friend struct br_index_adapter::extend_context_t;
 
@@ -173,7 +172,7 @@ struct br_index_adapter::search_context_t {
     uint64_t m = 0; // length of P
     uint64_t err = 0; // number of errors (approximate pattern matching only)
     uint8_t sym_lst = 0; // the symbol added last
-    STRING_UTILS_NO_UNIQUE_ADDRESS std::conditional_t<query_support == LOCATE, locate_sample_t, std::monostate> s;
+    STRING_UTILS_NO_UNIQUE_ADDRESS optional_member_t<query_support == LOCATE, locate_sample_t, 27> s;
 
     search_context_t() {}
 
@@ -408,7 +407,7 @@ inline void br_index_adapter::locate(const inp_t& P, const search_scheme_t& sche
 {
     auto collect = [&occ](aprx_occ_t<> o) { occ.emplace_back(o); };
     if (dist_metr == HAMMING_DISTANCE) apm_hamming { *this, params }.locate(P, scheme, collect);
-    else apm_edit { *this, params }.locate(P, scheme, collect);
+    else apm_edit<br_index_adapter, LOCATE> { *this, params }.locate(P, scheme, collect);
 }
 
 inline std::vector<aprx_occ_t<>> br_index_adapter::locate(const inp_t& P, const search_scheme_t& scheme,

@@ -33,11 +33,11 @@
 #include <optional>
 #include <string>
 
-#include <misc/build_cli.hpp>
+#include <cli/build_cli.hpp>
 #include <misc/cli_help.hpp>
-#include <misc/documents_cli.hpp>
-#include <misc/move_r_cli.hpp>
-#include <misc/move_rb_cli.hpp>
+#include <move_rb/documents/documents_cli.hpp>
+#include <cli/move_r_cli.hpp>
+#include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
 #include "modes.hpp"

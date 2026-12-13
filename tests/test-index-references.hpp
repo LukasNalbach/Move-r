@@ -46,9 +46,9 @@
 #include <gtest/gtest.h>
 #include <gtl/phmap.hpp>
 
-#include <algorithms/move_rb/apm/model.hpp>
-#include <data_structures/document_map.hpp>
-#include <misc/apm.hpp>
+#include <move_rb/apm/model/model.hpp>
+#include <data_structures/documents/document_map.hpp>
+#include <move_rb/apm/query.hpp>
 #include <misc/fasta.hpp>
 #include <misc/hash.hpp>
 #include "test-patterns.hpp"
@@ -161,8 +161,7 @@ struct apm_text_t {
  * @brief returns the occurrences of P with at most k mismatches (Hamming distance) that lie in one sequence of the
  *        text, in increasing order of their positions
  */
-inline std::vector<aprx_occ_t<>> reference_hamming_occurrences(const apm_text_t& text, std::span<const uint8_t> P,
-    uint64_t k)
+inline std::vector<aprx_occ_t<>> reference_hamming_occurrences(const apm_text_t& text, std::span<const uint8_t> P, uint64_t k)
 {
     std::vector<aprx_occ_t<>> occurrences;
     const uint64_t m = P.size();
@@ -181,8 +180,7 @@ inline std::vector<aprx_occ_t<>> reference_hamming_occurrences(const apm_text_t&
  * @brief returns the naive occurrences of P with at most k errors (edit distance) in each sequence of the text (see
  *        locate_naive), in increasing order of their positions
  */
-inline std::vector<aprx_occ_t<>> reference_edit_occurrences(const apm_text_t& text, std::span<const uint8_t> P,
-    uint64_t k)
+inline std::vector<aprx_occ_t<>> reference_edit_occurrences(const apm_text_t& text, std::span<const uint8_t> P, uint64_t k)
 {
     std::vector<aprx_occ_t<>> occurrences;
 

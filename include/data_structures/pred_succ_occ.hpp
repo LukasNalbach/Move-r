@@ -404,6 +404,7 @@ public:
         // search the occurrences in the block of x
         for (; i < end; i++) {
             uint64_t occ = read_bits(occ_offsets, s.occ_offset + i * s.width_occ, s.width_occ);
+
             if (occ >= offset) {
                 uint64_t pos = (block << s.log_block_size) | occ;
                 return pos <= max ? pos : max + 1;

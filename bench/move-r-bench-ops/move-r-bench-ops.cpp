@@ -36,7 +36,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
-#include <misc/index_cli.hpp>
+#include <cli/index_cli.hpp>
 #include <move_r/move_r.hpp>
 #include <stdexcept>
 #include <string>
@@ -74,15 +74,13 @@ constexpr int access_time_column_width = 14;
         << "move-r-bench-ops: measures the operations of a move-r index (prepend, one-occ, next-occ,\n"
         << "                  locate, SA(i) and BWT(i)).\n\n"
         << "usage: move-r-bench-ops [options] <index_file>\n"
-        << "   -q <integer>   number of patterns per pattern length m (default: "
-        << bench_ops::default_num_patterns << ")\n"
+        << "   -q <integer>   number of patterns per pattern length m (default: " << bench_ops::default_num_patterns << ")\n"
         << "   -r <integer>   seed for sampling the patterns\n"
         << "   -M <integer>   largest pattern length m (default: " << default_max_pattern_length << ")\n"
         << "   -m <file>      append machine-readable RESULT lines to <file>\n"
         << "   <index_file>   index built by move-r build\n\n"
         << "For m = 1, 2, 4, ... up to -M, the patterns are sampled from the index (no input file is\n"
-        << "needed): a pattern is extended by prepending L[i] for a uniformly random position i in\n"
-        << "its suffix array interval.\n\n"
+        << "needed): a pattern is extended by prepending L[i] for a uniformly random position i in\n" << "its suffix array interval.\n\n"
         << "prepend, one-occ and next-occ are run once per pattern, in random order over all\n"
         << "operations, pattern lengths and patterns; each query is timed separately and the time\n"
         << "of the two clock reads is subtracted. They are reported in ns/query per m.\n\n"
@@ -115,8 +113,7 @@ void print_grid(std::string_view profile, const move_r_bench_ops::grid_t& grid)
             if (cell.queries == 0) { std::cout << std::setw(operation_column_width) << "-"; continue; }
 
             std::cout << std::setw(operation_column_width)
-                      << std::setprecision(grid.ns_per_query(kind, length) < bench_ops::one_decimal_below_ns ? 1 : 0)
-                      << grid.ns_per_query(kind, length);
+                      << std::setprecision(grid.ns_per_query(kind, length) < bench_ops::one_decimal_below_ns ? 1 : 0) << grid.ns_per_query(kind, length);
         }
 
         const auto& locate = grid.locate[length];
