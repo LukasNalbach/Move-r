@@ -45,6 +45,7 @@
 #include <move_rb/move_rb.hpp>
 #include <move_rb/documents/documents.hpp>
 #include <move_rb/apm/query.hpp>
+#include <move_rb/apm/query_cli.hpp>
 #include <move_rb/apm/model/model.hpp>
 #include <ips2ra.hpp>
 #include "test-references.hpp"
@@ -115,6 +116,8 @@ inline constexpr uint64_t changed_option_inverse_probability = 8;
 // the k of the search scheme of a query with an error model is smaller than the one the model needs (see
 // apm_costs_t::max_errors) with probability 1 / too_few_errors_inverse_probability
 inline constexpr uint64_t too_few_errors_inverse_probability = 8;
+// the error model of a query with the Hamming distance is a score (see random_score) with probability 1 / score_inverse_probability
+inline constexpr uint64_t score_inverse_probability = 4;
 
 // the number of consecutive fuzz iterations with the same support, and with the same input type (see cycle_profiles
 // and cycle_input_types)
@@ -655,8 +658,9 @@ inline void verify_parsed_model(const apm_model_t& parsed, const random_model_t&
 
 /**
  * @brief checks the approximate-matching queries of one pattern against the naive references: with the Hamming
- *        distance count_hamming_dist, count_hamming_dist_histogram, locate and locate<CIGAR> (the occurrences and every
- *        CIGAR), with the edit distance count_edit_dist, count_edit_dist_histogram and locate or locate<CIGAR> (see
+ *        distance count_hamming_dist, count_hamming_dist_histogram, locate, locate<CIGAR> (the occurrences and every
+ *        CIGAR) and locate_strand, with which move-rb writes its alignments, with the edit distance count_edit_dist,
+ *        count_edit_dist_histogram, locate or locate<CIGAR> and (without an error model) locate_strand (see
  *        verify_edit_occurrences, or with an error model:
  *        every occurrence is a valid alignment with the reported cost and lies in one sequence, no position is
  *        reported twice, and every valid alignment that starts at p has an occurrence with at most its cost that starts
@@ -671,9 +675,11 @@ inline void verify_parsed_model(const apm_model_t& parsed, const random_model_t&
  * changed_option_inverse_probability, one value is changed instead, and parsing must throw std::invalid_argument iff the
  * value is invalid, see is_valid_model_value), compiled for the pattern on a random strand with a random quality and a
  * random cost bound in [0, e * max_model_cost], or in [0, e] on a text with more than max_exhaustive_query_input_size
- * symbols (compiling must throw std::invalid_argument iff a rule has symbols for operations that do not allow them), and
- * k is the largest number of errors of the model (with probability 1 / too_few_errors_inverse_probability less). The
- * search scheme is drawn for k (see random_search_scheme, verify_search_scheme_text).
+ * symbols (compiling must throw std::invalid_argument iff a rule has symbols for operations that do not allow them or
+ * there are too many counters), and k is the largest number of errors of the model (with probability 1 /
+ * too_few_errors_inverse_probability less). With the Hamming distance and probability 1 / score_inverse_probability, the
+ * model is a random score instead (see random_score, naive_score_t). The search scheme is drawn for k (see
+ * random_search_scheme, verify_search_scheme_text).
  *
  * @param index the index
  * @param text the text of the index
@@ -692,8 +698,14 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
     const std::vector<uint8_t> pattern(P.begin(), P.end());
     apm_params_t params = random_apm_params(gen_query);
     const bool byte_alphabet = index.forward_index().byte_alphabet;
+    // the error model, its cost bound, the quality of the read and whether P is the reverse complement of the read
+    apm_model_t parsed;
+    uint64_t bound = 0;
+    std::string quality;
+    const bool reverse_strand = with_model && gen_query() % 2 == 0;
     std::optional<apm_costs_t> costs;
     naive_model_costs model_costs;
+    std::optional<naive_score_t> score;
     // the largest number of errors of the query (see pattern_symbols_per_query_error)
     const bool exhaustive_allowed = text.T.size() <= max_exhaustive_query_input_size;
     const uint64_t max_k = exhaustive_allowed ? max_query_errors : std::min(max_query_errors, m / pattern_symbols_per_query_error);
@@ -701,7 +713,22 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
     uint64_t k = uniform(0, std::min(m, max_k));
     uint64_t required_k = 0;
 
-    if (with_model) {
+    if (with_model && metric == HAMMING_DISTANCE && byte_alphabet && gen_query() % score_inverse_probability == 0) {
+        random_model_t model;
+        model.iupac = gen_query() % 2 == 0;
+        const std::string searched(P.begin(), P.end());
+        parsed.iupac = model.iupac;
+        parsed.score = random_score(reverse_strand ? reverse_complement(searched) : searched, distinct_symbols(text.T), gen_query);
+        bound = set_apm_min_score(parsed, parsed.score.min_score);
+        model_costs = naive_model(model, P, quality, reverse_strand, bound, metric);
+        score.emplace(parsed.score, P, text.T, reverse_strand);
+
+        for (uint64_t i = 0; i < m; i++) {
+            for (uint64_t c = 0; c < num_byte_values; c++) {
+                if (!model_costs.matches[i][c]) model_costs.sub[i][c] = parsed.score.cost_of(score->factors[i][c]);
+            }
+        }
+    } else if (with_model) {
         // the symbols of the symbol sets of the rules: the symbols of the text and of P, without the syntax of the rules
         std::string symbols;
         for (uint8_t c : distinct_symbols(text.T)) symbols += char(c);
@@ -723,30 +750,26 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             return;
         }
 
-        apm_model_t parsed = parse_model_options(options);
+        parsed = parse_model_options(options);
         ASSERT_NO_FATAL_FAILURE(verify_parsed_model(parsed, model, m));
         parsed.cost_dp = apm_cost_dp_t(uniform(0, APM_COST_DP_PRUNE));
-        const std::string quality = random_quality(m, gen_query);
-        const bool reverse_strand = gen_query() % 2 == 0;
-        const uint64_t bound = uniform(0, exhaustive_allowed ? max_k * max_model_cost : max_k);
+        quality = random_quality(m, gen_query);
+        bound = uniform(0, exhaustive_allowed ? max_k * max_model_cost : max_k);
 
-        if (!byte_alphabet) {
+        if (!byte_alphabet || model.has_disallowed_symbols() || model.has_too_many_counters()) {
             EXPECT_THROW(apm_costs_t(parsed, pattern, quality, reverse_strand, bound, metric,
                 index.forward_index().map_int()), std::invalid_argument) << label;
             return;
         }
 
-        if (model.has_disallowed_symbols()) {
-            EXPECT_THROW(apm_costs_t(parsed, pattern, quality, reverse_strand, bound, metric,
-                index.forward_index().map_int()), std::invalid_argument) << label;
-            return;
-        }
+        model_costs = naive_model(model, P, quality, reverse_strand, bound, metric);
+    }
 
+    if (with_model) {
         costs.emplace(parsed, pattern, quality, reverse_strand, bound, metric, index.forward_index().map_int());
         // the searches of a model with more errors take too long
         if (costs->max_errors() > max_query_errors) return;
         params.costs = &*costs;
-        model_costs = naive_model(model, P, quality, reverse_strand, bound, metric);
         required_k = costs->max_errors();
         k = required_k > 0 && gen_query() % too_few_errors_inverse_probability == 0 ? uniform(0, required_k - 1)
             : required_k;
@@ -776,6 +799,36 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         }
     };
 
+    /* returns the occurrences of P as move-rb writes them with -sam, -paf, -bed or -strings (see locate_strand); the
+       rules of the error model are those of all patterns or (with probability 1/2, and always if the model has none,
+       since the rules of all patterns are then no error model, for which the search scheme was drawn) those of P
+       (-models) */
+    auto locate_as_cli = [&] {
+        std::vector<aprx_occ_t<>> occ;
+
+        if constexpr (idx_t::supports_multiple_locate) {
+            apm_query_cli_t apm;
+            apm.metric = metric;
+            apm.max_errors = with_model ? bound : k;
+            apm.apm_model = parsed;
+            apm.schemes_by_errors = { scheme };
+
+            if (with_model && (parsed.is_default() || gen_query() % 2 == 0)) {
+                apm_model_t& rules = apm.pattern_models["P"];
+                std::swap(rules.costs, apm.apm_model.costs);
+                std::swap(rules.counters, apm.apm_model.counters);
+                std::swap(rules.classes, apm.apm_model.classes);
+            }
+
+            strand_occurrences_t<CIGAR> strand;
+            locate_strand<CIGAR>(apm, index, "P", std::string(P.begin(), P.end()), quality, reverse_strand, strand);
+            verify_cigars(strand.occurrences, strand.cigars);
+            for (const auto& o : strand.occurrences) occ.emplace_back(o.pos(), o.len(), o.err());
+        }
+
+        return occ;
+    };
+
     // checks that query() throws std::invalid_argument iff throws, and returns whether it does not throw
     auto runs = [&](auto query) {
         if (!throws) return true;
@@ -793,7 +846,9 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             const auto reference = reference_model_costs(text, P, model_costs, metric);
 
             for (uint64_t s = 0; s + m <= text.T.size(); s++) {
-                if (m < reference[s].size() && reference[s][m] <= model_costs.bound) correct.emplace_back(s, m, reference[s][m]);
+                if (m >= reference[s].size() || reference[s][m] > model_costs.bound) continue;
+                if (score && !score->reaches(text.T.subspan(s, m), model_costs)) continue;
+                correct.emplace_back(s, m, reference[s][m]);
             }
         }
 
@@ -822,6 +877,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
                 for (const auto& o : occ_cigar) occ.emplace_back(o.pos(), o.len(), o.err());
                 std::sort(occ.begin(), occ.end());
                 EXPECT_EQ(occ, correct) << "with CIGARs, " << what;
+                EXPECT_EQ(locate_as_cli(), correct) << "locate_strand, " << what;
             }
         }
 
@@ -877,6 +933,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             for (const aprx_occ_t<>& o : occ_plain) located[o.err()]++;
             EXPECT_EQ(counted, located) << "count_edit_dist_histogram, " << what;
             verify_edit_occurrences(occ, reference, P, text, k);
+            verify_edit_occurrences(locate_as_cli(), reference, P, text, k);
             return;
         }
 

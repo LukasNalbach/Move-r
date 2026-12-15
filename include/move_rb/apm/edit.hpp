@@ -422,7 +422,8 @@ protected:
         uint16_t cost; // the cost of the alignment
     };
 
-    // a context reached after a step of a search in search_model
+    // a context reached after a step of a search in search_model, with packed counters of the type counters_t
+    template <typename counters_t>
     struct model_entry_t {
         node_t node; // the context; node.ctx.errors() is its smallest error count
         uint16_t cost; // its smallest cost (see apm_cost_band)
@@ -430,10 +431,10 @@ protected:
         // empty if the entry represents only the string of the context, else the alignments it represents (node.ctx.errors()
         // and cost are their smallest error count and cost)
         std::vector<model_member_t> members;
-        uint64_t counters = 0; // without members: the packed counters of an alignment with the cost (see apm_cost_band)
+        counters_t counters {}; // without members: the packed counters of an alignment with the cost (see apm_cost_band)
         /* without members: the smallest value of each counter over the alignments of the string (see
            apm_cost_band::final_min_counters); 0 with members */
-        uint64_t min_counters = 0;
+        counters_t min_counters {};
     };
 
     // a member of the contexts on a path of process_part: its error count and its cost are those of the cell of the path
@@ -445,7 +446,8 @@ protected:
     };
 
     // the contexts reached after a step of a search, by the keys of their text strings (see string_key_t)
-    using string_map_t = gtl::flat_hash_map<string_key_t, model_entry_t, string_key_hash>;
+    template <typename counters_t>
+    using string_map_t = gtl::flat_hash_map<string_key_t, model_entry_t<counters_t>, string_key_hash>;
 
     // ############################# DATA MEMBERS #############################
 
@@ -814,15 +816,17 @@ protected:
      * @param counters the packed counters of an inserted entry
      * @param min_counters the smallest value of each counter over the alignments of an inserted entry
      */
-    model_entry_t& entry_of(string_map_t& map, const node_t& node, uint64_t err, uint16_t cost, bool& inserted,
-        uint64_t counters = 0, uint64_t min_counters = 0) const;
+    template <typename counters_t>
+    model_entry_t<counters_t>& entry_of(string_map_t<counters_t>& map, const node_t& node, uint64_t err, uint16_t cost,
+        bool& inserted, const counters_t& counters = {}, const counters_t& min_counters = {}) const;
 
     /**
      * @brief adds a member to an entry, or lowers the error count and the cost of its member with the same extension
      * @param entry the entry (with members)
      * @param mem the member
      */
-    static void add_member(model_entry_t& entry, const model_member_t& mem);
+    template <typename counters_t>
+    static void add_member(model_entry_t<counters_t>& entry, const model_member_t& mem);
 
     /**
      * @brief inserts a context with an error count and a cost into a map, or lowers the error count and the cost of
@@ -834,8 +838,9 @@ protected:
      * @param counters the packed counters of an alignment with the cost (kept with the smallest cost)
      * @param min_counters the smallest value of each counter over the alignments (the entry keeps the smallest values)
      */
-    void insert_or_lower(string_map_t& map, const node_t& node, uint64_t err, uint16_t cost, uint64_t counters = 0,
-        uint64_t min_counters = 0) const;
+    template <typename counters_t>
+    void insert_or_lower(string_map_t<counters_t>& map, const node_t& node, uint64_t err, uint16_t cost,
+        const counters_t& counters = {}, const counters_t& min_counters = {}) const;
 
     /**
      * @brief inserts a context with members into a map, or adds the members to those of the entry of its string
@@ -843,7 +848,8 @@ protected:
      * @param node the context
      * @param members the members (at least one)
      */
-    void insert_members(string_map_t& map, const node_t& node, const std::vector<model_member_t>& members) const;
+    template <typename counters_t>
+    void insert_members(string_map_t<counters_t>& map, const node_t& node, const std::vector<model_member_t>& members) const;
 
     /**
      * @brief extends each context with members in a map by the longest common prefix of the extensions of its members
@@ -852,7 +858,8 @@ protected:
      * @param map the map
      * @param dir the direction of the extensions of the members
      */
-    void narrow_to_members(string_map_t& map, direction_t dir) const;
+    template <typename counters_t>
+    void narrow_to_members(string_map_t<counters_t>& map, direction_t dir) const;
 
     /**
      * @brief adds the occurrences at the text ends that the search with unit costs misses (see locate_at_text_ends)
@@ -904,11 +911,12 @@ protected:
      * narrow_to_members), and the later steps continue it once for all of them; the members of the contexts of the last
      * step are then extended to their own contexts.
      * @tparam matrix_word_t word type of the edit-distance matrix
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
      * @param P the pattern
      * @param scheme the search scheme
      * @return the contexts of the text strings, with their matched strings
      */
-    template <typename matrix_word_t>
+    template <typename matrix_word_t, typename counters_t>
     std::vector<node_t> search_model(const inp_t& P, const search_scheme_t& scheme) const;
 
     /**
@@ -926,6 +934,7 @@ protected:
      * cells, and with affine gaps (see apm_costs_t::is_affine), no cell of a path is discarded after a restart.
      *
      * @tparam matrix_word_t word type of the edit-distance matrix
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
      * @param entry the context, its error count (at most k_max) and its cost
      * @param part the part, read in the direction dir
      * @param beg the first position of the part in P
@@ -949,11 +958,11 @@ protected:
      * @param depth see step_contexts
      * @param target the map the contexts are inserted into
      */
-    template <typename matrix_word_t>
-    void process_part(const model_entry_t& entry, const directional_substring<inp_t>& part, uint64_t beg, uint64_t end,
-        direction_t dir, bool outer, bool collect_as_members, bool prune, uint64_t k_min, uint64_t k_max,
-        edit_distance_matrix<matrix_word_t>& matrix, apm_cost_band* band, string_map_t& step_contexts, uint64_t depth,
-        string_map_t& target) const;
+    template <typename matrix_word_t, typename counters_t>
+    void process_part(const model_entry_t<counters_t>& entry, const directional_substring<inp_t>& part, uint64_t beg,
+        uint64_t end, direction_t dir, bool outer, bool collect_as_members, bool prune, uint64_t k_min, uint64_t k_max,
+        edit_distance_matrix<matrix_word_t>& matrix, apm_cost_band<counters_t>* band,
+        string_map_t<counters_t>& step_contexts, uint64_t depth, string_map_t<counters_t>& target) const;
 
 public:
     // ############################# CONSTRUCTORS #############################

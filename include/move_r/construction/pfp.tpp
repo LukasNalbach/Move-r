@@ -96,6 +96,9 @@ void move_r<support>::construction::write_pfp_cache(const std::string& output_fi
     std::filesystem::rename(output_file, pfp_prefix, ec);
     if (ec) throw std::runtime_error("move_r: cannot move " + output_file + " to " + pfp_prefix +
         " (" + ec.message() + ")");
+
+    // on some file systems (e.g. the drives of Windows in WSL), an open file cannot be reopened after it has been renamed
+    if (!pfp_cache_descriptor.can_reopen()) pfp_cache_descriptor.open(pfp_prefix);
 }
 
 template <move_r_support support>

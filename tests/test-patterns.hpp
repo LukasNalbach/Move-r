@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -510,16 +511,25 @@ inline search_scheme_t randomly_changed_scheme(search_scheme_t scheme, gen_t& ge
 
 // the largest cost of a cost rule of a random error model (other than inf)
 inline constexpr uint64_t max_model_cost = 3;
-// the largest bound of a counter of a random error model
+// the largest bound of a counter of a random error model with few counters
 inline constexpr uint64_t max_model_counter = 3;
-// the largest number of cost rules, of counters and of classes of a random error model
+// the largest number of cost rules, of counters and of classes of a random error model with few counters
 inline constexpr uint64_t max_model_rules = 3;
+/* with probability 1 / many_counters_inverse_probability, a random error model has many counters: their bounds have at
+   most b bits for a random b, and there are up to twice as many as fit (see apm_max_counters_with_bound), of at most
+   max_model_rules different pairs of operations and a range, since reference_model_costs distinguishes the combinations of
+   their values */
+inline constexpr uint64_t many_counters_inverse_probability = 8;
 // the largest Phred quality of a random pattern quality
 inline constexpr uint64_t max_model_quality = 5;
 // the largest tau of a random error model (0: chosen per pattern)
 inline constexpr uint64_t max_model_tau = 2;
 // the operations of a random cost rule are forbidden with probability 1 / forbidden_rule_inverse_probability
 inline constexpr uint64_t forbidden_rule_inverse_probability = 6;
+// the smallest threshold of a random score is 10^-max_score_exponent
+inline constexpr double max_score_exponent = 2;
+// a substitution has no factor in a random score with probability 1 / missing_factor_inverse_probability
+inline constexpr uint64_t missing_factor_inverse_probability = 8;
 // a random error model has the options -iupac and -qual with probability 1 / model_flag_inverse_probability each
 inline constexpr uint64_t model_flag_inverse_probability = 4;
 // a cost rule has symbols for operations that do not allow them with probability 1 / invalid_symbols_inverse_probability
@@ -634,6 +644,20 @@ struct random_model_t {
     {
         return std::any_of(rules.begin(), rules.end(), [](const model_rule_t& rule) { return rule.has_disallowed_symbols(); });
     }
+
+    // returns whether there are more counters with a bound above 0 than fit (see apm_max_counters_with_bound)
+    bool has_too_many_counters() const
+    {
+        uint64_t largest_bound = 0, num_bounded = 0;
+
+        for (const model_rule_t& rule : rules) {
+            if (rule.kind != model_rule_t::_counter || rule.value == 0) continue;
+            largest_bound = std::max(largest_bound, rule.value);
+            num_bounded++;
+        }
+
+        return num_bounded > apm_max_counters_with_bound(largest_bound);
+    }
 };
 
 /**
@@ -671,11 +695,11 @@ inline std::string random_symbol_set(const std::string& symbols, bool allow_empt
 }
 
 /**
- * @brief returns a random error model for a pattern of length m: up to max_model_rules cost rules, counters and classes
- *        in random order with random operations, costs, bounds and ranges (see random_model_range) and symbol sets
- *        drawn from symbols; the symbols of a cost rule are drawn only for the operations that allow them, except
- *        with probability 1 / invalid_symbols_inverse_probability; -iupac and -qual with probability 1 /
- *        model_flag_inverse_probability each and a tau in [0, max_model_tau]
+ * @brief returns a random error model for a pattern of length m: up to max_model_rules cost rules, counters (or many,
+ *        see many_counters_inverse_probability) and classes in random order with random operations, costs, bounds and
+ *        ranges (see random_model_range) and symbol sets drawn from symbols; the symbols of a cost rule are drawn only
+ *        for the operations that allow them, except with probability 1 / invalid_symbols_inverse_probability; -iupac
+ *        and -qual with probability 1 / model_flag_inverse_probability each and a tau in [0, max_model_tau]
  * @param symbols the symbols the symbol sets are drawn from (without the characters of model_syntax_symbols)
  * @param m the pattern length
  * @param gen random number generator
@@ -686,13 +710,25 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
     auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
     const uint64_t all_ops = APM_SUB | APM_INS | APM_DEL | APM_OPEN;
     random_model_t model;
+    const bool many_counters = gen() % many_counters_inverse_probability == 0;
+    const uint64_t max_counter = many_counters ? uniform(1, apm_max_counter_bound) >> uniform(0, 15) : max_model_counter;
 
     for (uint64_t kind = 0; kind < model_rule_t::_num_kinds; kind++) {
-        for (uint64_t r = uniform(0, max_model_rules); r > 0; r--) {
+        const uint64_t max_rules = kind == model_rule_t::_counter && many_counters
+            ? 2 * apm_max_counters_with_bound(max_counter) : max_model_rules;
+        const uint64_t first_rule = model.rules.size(); // the index of the first rule of this kind
+
+        for (uint64_t r = uniform(0, max_rules); r > 0; r--) {
             model_rule_t rule;
             rule.kind = model_rule_t::kind_t(kind);
             rule.ops = uint8_t(uniform(1, all_ops));
             rule.range = random_model_range(m, gen);
+
+            if (model.rules.size() - first_rule >= max_model_rules) {
+                const model_rule_t& other = model.rules[first_rule + uniform(0, max_model_rules - 1)];
+                rule.ops = other.ops;
+                rule.range = other.range;
+            }
 
             if (rule.kind == model_rule_t::_cost) {
                 // an insertion and a deletion cost at least 1
@@ -702,7 +738,7 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
                 if (any_symbols || !(rule.ops & (APM_DEL | APM_OPEN))) rule.from = random_symbol_set(symbols, true, gen);
                 if (any_symbols || rule.ops == APM_SUB) rule.to = random_symbol_set(symbols, true, gen);
             } else if (rule.kind == model_rule_t::_counter) {
-                rule.value = uniform(0, max_model_counter);
+                rule.value = uniform(0, max_counter);
             } else {
                 rule.from = random_symbol_set(symbols, true, gen);
                 rule.to = random_symbol_set(symbols, false, gen);
@@ -717,6 +753,40 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
     model.quality = gen() % model_flag_inverse_probability == 0;
     model.tau = uniform(0, max_model_tau);
     return model;
+}
+
+/**
+ * @brief returns a random score with a random threshold in [10^-max_score_exponent, 1]: with probability 1/4 the CFD or
+ *        the MIT score, else a product of random factors or such a score with the further divisors of the MIT score (see
+ *        apm_score_kind_t); the random factors are at most a random largest one, and each substitution of a symbol of the
+ *        read by one of symbols has no factor with probability 1 / missing_factor_inverse_probability
+ * @param read the pattern as it is read
+ * @param symbols the text symbols
+ * @param gen random number generator
+ */
+template <typename gen_t>
+inline apm_score_t random_score(std::string_view read, const std::vector<uint8_t>& symbols, gen_t& gen)
+{
+    auto real = [&](double max) { return std::uniform_real_distribution<double>(0, max)(gen); };
+    const bool mit = std::bernoulli_distribution()(gen);
+    apm_score_t score;
+
+    if (gen() % 4 == 0) {
+        score = parse_apm_score(mit ? "mit" : "cfd");
+    } else {
+        score.kind = mit ? APM_SCORE_MIT : APM_SCORE_PRODUCT;
+        const double largest_factor = real(1);
+
+        for (uint64_t i = 0; i < read.size(); i++) {
+            for (uint8_t c : symbols) {
+                if (char(c) == read[i] || gen() % missing_factor_inverse_probability == 0) continue;
+                score.factors.push_back(apm_score_factor_t { i, read[i], char(c), real(largest_factor) });
+            }
+        }
+    }
+
+    score.min_score = std::pow(10, -real(max_score_exponent));
+    return score;
 }
 
 /**

@@ -26,9 +26,11 @@
 
 /**
  * @file test-move-rb.cpp
- * @brief fuzz tests of move_rb: the indexes, the parallel construction, the documents and approximate pattern matching
+ * @brief fuzz tests of move_rb: the indexes, the construction from FASTA files, the parallel construction, the documents and approximate pattern matching
  */
 
+#include <cli/build_cli.hpp>
+#include "test-fasta.hpp"
 #include "test-move-rb-common.hpp"
 
 // the largest input of the approximate-matching checks with error models (their reference aligns the pattern at every
@@ -62,6 +64,49 @@ TEST(test_move_rb, documents)
 {
     run_fuzz("move-rb", { { "documents", [](uint64_t i) {
         cycle_profiles(i, _test_documents, _multiple_locate_supports);
+    }, true } }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
+}
+
+/* the index that move-rb build builds of a random FASTA file (see random_fasta_file, fasta_cli_t) with a random
+   construction mode stores the text of the file (see reference_fasta_text); the construction with the prefix-free
+   parsing fails with probability 1/2, then the index is built with the mode sa-space (see build_with_fallback) */
+TEST(test_move_rb, fasta)
+{
+    run_fuzz("move-rb", { { "fasta", [](uint64_t) {
+        const move_r_construction_mode modes[] { _suffix_array, _suffix_array_space, _pfp };
+        build_cli_t cli;
+        cli.mode = modes[gen() % std::size(modes)];
+        cli.num_threads = 1;
+        cli.fasta_mode = true;
+        cli.fasta_alphabet = random_fasta_alphabet(gen);
+        const std::string file = random_fasta_file(max_input_size, num_byte_values - 1, gen);
+        const std::string text = reference_fasta_text(file, fasta_transform(cli.fasta_alphabet, fasta_separator_symbol));
+        // a FASTA text has a byte alphabet (see byte_alphabet_fits)
+        if (text.empty() || distinct_symbols(text).size() > 256 - move_r_min_mapped_symbol_pfp) return;
+        std::string path = temporary_file_path("move-rb-test-fasta-");
+        std::ofstream(path, std::ios::binary) << file;
+        cli.path_input_files = { path };
+        cli.input_bytes = file.size();
+        const bool pfp_fails = gen() % 2 == 0;
+
+        {
+            fasta_cli_t fasta(cli);
+            fasta.scan(gen() % 2 == 0);
+
+            move_rb<_count> index = build_with_fallback(cli.mode, false, fasta.input_length(), [&](move_r_construction_mode mode) {
+                move_rb<_count> built(path, { .input_file = path, .mode = mode, .num_threads = 1,
+                    .fasta = fasta.fasta_input(true, mode) });
+                if (pfp_fails && mode == _pfp) throw std::runtime_error("the construction failed");
+                return built;
+            });
+
+            fasta.finish_scan();
+            EXPECT_EQ(index.forward_index().template revert<std::string>(1), text) << "mode " << int(cli.mode)
+                << (pfp_fails ? ", the prefix-free parsing fails" : "") << ", file of " << file.size() << " bytes";
+            EXPECT_EQ(fasta.text_size, text.size());
+        }
+
+        for (const char* suffix : { "", ".bwt-runs", ".bwt-runs-rev" }) std::filesystem::remove(path + suffix);
     }, true } }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 

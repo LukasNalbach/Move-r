@@ -102,7 +102,12 @@ uint64_t move_r<support>::input_length(const move_r_input_view& T, const move_r_
     // the length of the text of a FASTA file (without headers and line breaks, see fasta_input_t)
     if (params.fasta.text_len != 0) return params.fasta.text_len + 1;
     // a FASTA file that is read once yields at most one symbol per byte (its length is set after the parsing)
-    if (params.fasta.read_once != nullptr) return std::filesystem::file_size(params.input_file) + 1;
+    if (params.fasta.read_once != nullptr) {
+        if (params.mode != _pfp)
+            throw std::invalid_argument("move_r: only the construction mode pfp reads a FASTA file once");
+        return std::filesystem::file_size(params.input_file) + 1;
+    }
+
     const uint64_t bytes = std::filesystem::file_size(params.input_file);
     if (bytes % T.symbol_width() != 0)
         throw std::runtime_error("move_r: input-file size is not a multiple of its symbol width");

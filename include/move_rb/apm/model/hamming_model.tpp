@@ -39,6 +39,16 @@ template <query_support_t query_support>
 auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& scheme) const
     -> search_context_set_t<query_support>
 {
+    return _params.costs->with_counters([&]<typename counters_t>() {
+        return search_model_counted<query_support, counters_t>(P, scheme);
+    });
+}
+
+template <typename idx_t>
+template <query_support_t query_support, typename counters_t>
+auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_scheme_t& scheme) const
+    -> search_context_set_t<query_support>
+{
     const apm_costs_t& costs = *_params.costs;
     uint64_t m = P.size();
     search_context_set_t<query_support> result;
@@ -49,7 +59,7 @@ auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& sch
     // an entry of the stack of the depth-first search
     struct model_state_t {
         search_context_t<query_support> ctx;
-        uint64_t counters; // the packed counters of the path of this state (see apm_costs_t)
+        counters_t counters; // the packed counters of the path of this state (see apm_costs_t)
         uint32_t position_idx; // index in positions of the next position to match
         uint32_t added_pos; // the position at which the symbol added with this state differs from P, or no_mismatch (CIGAR mode)
         uint16_t cost; // the cost of the path of this state
@@ -58,7 +68,10 @@ auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& sch
         uint8_t added_sym; // the text symbol at added_pos (CIGAR mode)
     };
 
-    if constexpr (query_support == LOCATE) if (_computes_cigars) { _path_mismatches.clear(); _cigars.clear(); }
+    const bool scores = costs.scores();
+    _tracks_path = _computes_cigars || scores;
+    if (_tracks_path) _path_mismatches.clear();
+    if constexpr (query_support == LOCATE) if (_computes_cigars) _cigars.clear();
 
     apm_model_plan<idx_t, query_support> plan(_index, P, scheme, _params);
     const auto& partition = plan.partition();
@@ -74,10 +87,10 @@ auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& sch
         // a first part without errors and free symbols starts at its search context
         if (_params.start_at_part_contexts && S[0].k_max == 0 && partition.has_context(S[0].part) && len_first_part < m) {
             if (!partition.occurs(S[0].part)) continue;
-            stack.emplace_back(model_state_t{partition.context(S[0].part), 0,
+            stack.emplace_back(model_state_t{partition.context(S[0].part), counters_t {},
                 uint32_t(len_first_part), uint32_t(no_mismatch), 0, 0, 0, 0});
         } else {
-            stack.emplace_back(model_state_t{empty_ctx, 0, 0, uint32_t(no_mismatch), 0, 0, 0, 0});
+            stack.emplace_back(model_state_t{empty_ctx, counters_t {}, 0, uint32_t(no_mismatch), 0, 0, 0, 0});
         }
 
         while (!stack.empty()) {
@@ -86,7 +99,7 @@ auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& sch
 
             // a state with one child is continued with this child (see apm_dfs_children)
             while (true) {
-                if constexpr (query_support == LOCATE) if (_computes_cigars) {
+                if (_tracks_path) {
                     _path_mismatches.resize(st.num_path_mismatches - (st.added_pos != no_mismatch ? 1 : 0));
                     if (st.added_pos != no_mismatch) _path_mismatches.emplace_back(st.added_pos, st.added_sym);
                 }
@@ -103,14 +116,14 @@ auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& sch
                     uint8_t sym = next_ctx.last_added_symbol();
                     uint64_t r = costs.rank(sym);
                     uint16_t cost = st.cost;
-                    uint64_t counters = st.counters;
+                    counters_t counters = st.counters;
                     bool counts_as_error = false; // whether the substitution counts as an error (see apm_costs_t::tau)
 
                     if (!costs.matches(cur.pos, r)) {
                         uint16_t sub_cost = costs.sub(cur.pos, r);
                         if (sub_cost > costs.bound() - cost) return;
                         cost += sub_cost;
-                        counters += costs.sub_count(cur.pos);
+                        counters += costs.sub_count<counters_t>(cur.pos);
                         if (costs.exceeds(counters)) return;
                         counts_as_error = sub_cost >= costs.tau();
                     }
@@ -121,13 +134,13 @@ auto apm_hamming<idx_t>::search_model(const inp_t& P, const search_scheme_t& sch
 
                     if (next_step == p) {
                         next_ctx.set_errors(cost);
-                        if constexpr (query_support == LOCATE) if (_computes_cigars && differs) _path_mismatches.emplace_back(cur.pos, sym);
-                        add_result<query_support>(result, next_ctx, m);
-                        if constexpr (query_support == LOCATE) if (_computes_cigars && differs) _path_mismatches.pop_back();
+                        if (_tracks_path && differs) _path_mismatches.emplace_back(cur.pos, sym);
+                        if (!scores || costs.score_reaches(_path_mismatches)) add_result<query_support>(result, next_ctx, m);
+                        if (_tracks_path && differs) _path_mismatches.pop_back();
                     } else if (next_k_min <= next_num_errors + cur.num_remaining) {
                         children.add(model_state_t{next_ctx, counters, uint32_t(next_position_idx),
                             uint32_t(differs ? cur.pos : no_mismatch), cost, uint16_t(next_num_errors),
-                            uint8_t(st.num_path_mismatches + (differs ? 1 : 0)), differs ? sym : uint8_t(0)}, push);
+                            uint16_t(st.num_path_mismatches + (differs ? 1 : 0)), differs ? sym : uint8_t(0)}, push);
                     }
 
                 };

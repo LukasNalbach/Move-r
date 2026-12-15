@@ -164,7 +164,7 @@ void build()
             .measurement_file = cli.measurement(),
             .mf_mds = cli.measurement_mds(),
             .text_name = cli.text_name,
-            .fasta = fasta.fasta_input(fasta_direct),
+            .fasta = fasta.fasta_input(fasta_direct, construction_mode),
             .context_table_share = cli.context_table_share,
             .context_tables_single_length = cli.context_tables_single_length,
             .documents = cli.documents_source.empty() ? nullptr : &documents

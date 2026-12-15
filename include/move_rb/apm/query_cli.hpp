@@ -81,11 +81,13 @@ struct apm_query_cli_t {
     bool locate = true; // the mode locate (else count)
     bool given = false; // true <=> one of the options was given
     uint64_t max_errors = 0; // -k
+    bool max_errors_given = false; // true <=> -k was given (-score derives it from -min-score)
+    double min_score = 0; // -min-score
     distance_metric_t metric = HAMMING_DISTANCE; // -d
     std::string scheme_name = std::string(default_scheme_name); // -scheme: the name of a built-in scheme or a file
     bool bestmap = false; // -bestmap: the number of errors is increased from 0 up to -k until an occurrence is found
     uint64_t bestmap_strata = 0; // -x: with -bestmap, the number of further error counts that are reported
-    apm_model_t apm_model; // -cost, -max, -exact, -class, -iupac, -qual, -tau
+    apm_model_t apm_model; // -cost, -max, -exact, -class, -score, -min-score, -iupac, -qual, -tau
     // -models: the rules (-cost, -max, -exact, -class) of each pattern by its name, applied after those of apm_model
     std::unordered_map<std::string, apm_model_t> pattern_models;
     std::string path_hist_file; // -hist
@@ -219,6 +221,12 @@ inline bool has_error_model(const apm_query_cli_t& apm)
    distance)" */
 inline std::string search_description(const apm_query_cli_t& apm)
 {
+    if (apm.apm_model.score.kind != APM_SCORE_NONE) {
+        std::ostringstream threshold;
+        threshold << apm.min_score;
+        return "search scheme " + apm.scheme_name + ", score at least " + threshold.str() + " (Hamming distance)";
+    }
+
     return "search scheme " + apm.scheme_name + ", at most " + format_number(apm.max_errors)
         + (apm.max_errors == 1 ? " error" : " errors")
         + (apm.metric == HAMMING_DISTANCE ? " (Hamming distance)" : " (edit distance)");
@@ -299,7 +307,8 @@ void run_apm_count_queries(const index_t& index, apm_query_cli_t& apm, const apm
 
 /**
  * @brief locates the occurrences of a read on one strand (with -sam, -paf, -bed or -strings), sorts them by position
- *        and removes the edit-distance occurrences that overlap a better one (see filter_edit_distance_occurrences);
+ *        and, with the edit distance, removes the occurrences that overlap a better one (see
+ *        filter_edit_distance_occurrences);
  *        with k > 0 or an error model, std::runtime_error is thrown if the read is too short for the search scheme
  *        (see fits_search_scheme)
  * @tparam cm whether the occurrences have a CIGAR

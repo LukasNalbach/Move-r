@@ -67,9 +67,26 @@ inline void print_apm_model_options(help_printer& h, bool locate)
     h.option("-cost <rule>", "<ops>=<cost>[@<range>][/<from>,<to>], repeatable", "set the cost of the operations "
         "<ops> in <range> (for substitutions of a pattern symbol in <from> by a text symbol in <to>; empty: all); "
         "where rules overlap, the later one applies");
-    h.option("-max <counter>", "<ops>=<n>[@<range>], n <= " + std::to_string(apm_max_counter_bound) + ", at most "
-        + std::to_string(apm_max_counters), "at most n of the operations <ops> in <range>");
+    const uint64_t smallest_lane_bound = (uint64_t(1) << (apm_min_counter_lane_bits - 1)) - 1;
+    const std::string per_word = std::to_string(apm_counter_word_bits) + " / w";
+    h.option("-max <counter>", "<ops>=<n>[@<range>], n <= " + std::to_string(apm_max_counter_bound) + ", repeatable",
+        "at most n of the operations <ops> in <range>; a query has at most " + std::to_string(apm_wide_counter_words)
+        + " * (" + per_word + ") counters with n > 0, where w is the number of bits of its largest n plus 1, but at "
+        "least " + std::to_string(apm_min_counter_lane_bits) + " (" + std::to_string(apm_max_counters) + " counters if "
+        "every n is at most " + std::to_string(smallest_lane_bound) + "); with more than " + per_word + " counters, "
+        "the counters of an alignment take " + std::to_string(apm_wide_counter_words * apm_counter_word_bits)
+        + " instead of " + std::to_string(apm_counter_word_bits) + " bits");
     h.option("-exact <range>", "", "no errors in <range> (as -cost sid=inf@<range>)");
+    h.option("-score <score>", "cfd | mit | <file>", "a score in [0, 1] that multiplies one factor per substitution, "
+        "by its position in the pattern and its symbols; it needs -min-score and -d hamming, and a substitution that "
+        "no factor applies to is not allowed\n"
+        "cfd: the CFD score of Doench et al.; mit: the MIT score of Hsu et al., which also divides by the square of "
+        "the number of substitutions and by a term of their mean distance\n"
+        "<file>: a file with one line \"<position> <pattern symbol> <text symbol> <factor>\" per substitution");
+    h.option("-min-score <score>", "a number in (0, 1]", "with -score: report the occurrences whose score is at least "
+        "this. The search restricts the product of the factors, whose logarithm is a sum of costs, so -k is the cost "
+        "of this threshold and must not be given; with -score mit, the two further divisors also restrict the number "
+        "of substitutions. The reported occurrences are those whose exact score reaches the threshold.");
     h.option("-class <class>", "<from>,<to>[@<range>], repeatable", "a pattern symbol in <from> also matches the text "
         "symbols in <to>");
     h.option("-models <file>", "a path", "a file with one line \"<name> <rules>\" per pattern: the rules (-cost, -max, "
@@ -174,6 +191,7 @@ inline bool read_apm_query_option(cli_arguments& args, const std::string& option
         apm.scheme_name = args.value(option);
     } else if (option == "-k") {
         apm.max_errors = args.integer(option, 0, max_scheme_errors);
+        apm.max_errors_given = true;
     } else if (option == "-bestmap") {
         apm.bestmap = true;
     } else if (option == "-x") {
@@ -209,6 +227,12 @@ inline bool read_apm_query_option(cli_arguments& args, const std::string& option
             model.tau = value == "auto" ? 0 : uint16_t(parse_apm_value(value, "tau")); });
     } else if (option == "-exact") {
         read_model_option([&](const std::string& value) { model.costs.emplace_back(exact_rule(value)); });
+    } else if (option == "-score") {
+        read_model_option([&](const std::string& value) { model.score = parse_apm_score(value); });
+    } else if (option == "-min-score") {
+        read_model_option([&](const std::string& value) {
+            if (!parse_double(value, apm.min_score) || !(0 < apm.min_score && apm.min_score <= 1))
+                throw std::runtime_error("expected a number in (0, 1]"); });
     } else if (option == "-models") {
         read_pattern_models(args.value(option), apm);
     } else if (option == "-iupac") {
@@ -292,8 +316,17 @@ inline apm_params_t query_params(const apm_query_cli_t& apm, const index_t& inde
         model.costs.insert(model.costs.end(), pattern_rules.costs.begin(), pattern_rules.costs.end());
         model.counters.insert(model.counters.end(), pattern_rules.counters.begin(), pattern_rules.counters.end());
         model.classes.insert(model.classes.end(), pattern_rules.classes.begin(), pattern_rules.classes.end());
-        if (model.counters.size() > apm_max_counters) throw std::runtime_error("the pattern " + name + " has more "
-            "than " + std::to_string(apm_max_counters) + " counters (-max)");
+        uint64_t largest_bound = 0, num_bounded = 0;
+
+        for (const apm_counter_t& counter : model.counters) {
+            if (counter.max == 0) continue;
+            largest_bound = std::max<uint64_t>(largest_bound, counter.max);
+            num_bounded++;
+        }
+
+        if (num_bounded > apm_max_counters_with_bound(largest_bound)) throw std::runtime_error("the pattern " + name +
+            " has more than " + std::to_string(apm_max_counters_with_bound(largest_bound)) + " counters (-max) with "
+            "bounds of at most " + std::to_string(largest_bound));
     }
 
     costs.compile(model, pattern, qual, reverse, uint16_t(bound), metric, index.forward_index().map_int());
@@ -303,10 +336,26 @@ inline apm_params_t query_params(const apm_query_cli_t& apm, const index_t& inde
 
 inline void check_apm_query_options(apm_query_cli_t& apm)
 {
+    apm_score_t& score = apm.apm_model.score;
+
+    /* a score restricts the product of its factors: the cost bound is the cost of the threshold, and the MIT score
+       also restricts the number of substitutions (see apm_score_t) */
+    if (score.kind != APM_SCORE_NONE) {
+        if (apm.min_score == 0) throw usage_error("-score needs -min-score");
+        if (apm.metric != HAMMING_DISTANCE) throw usage_error("-score is only supported for -d hamming");
+        if (apm.max_errors_given) throw usage_error("-score derives -k from -min-score");
+        apm.max_errors = set_apm_min_score(apm.apm_model, apm.min_score);
+    } else if (apm.min_score != 0) {
+        throw usage_error("-min-score needs -score");
+    }
+
     build_search_schemes(apm);
 
     if (apm.metric == EDIT_DISTANCE && apm.max_errors > max_edit_errors)
         throw usage_error("with -d edit, -k is at most " + std::to_string(max_edit_errors));
+    // locate stores the number of errors of an occurrence, its cost with an error model (see aprx_occ_t)
+    if (apm.locate && apm.max_errors > aprx_occ_max_err)
+        throw usage_error("with locate, -k is at most " + std::to_string(aprx_occ_max_err));
     if (!apm.locate && apm.metric == EDIT_DISTANCE && has_error_model(apm))
         throw usage_error("count with -d edit does not take an error model");
     if (apm.best_only && apm.path_sam_file.empty()) throw usage_error("-best needs -sam");
@@ -443,7 +492,8 @@ inline void locate_strand(const apm_query_cli_t& apm, const index_t& index, cons
         // the edit-distance occurrences of an error model are already sorted and selected (see apm_params_t)
         if (costs != nullptr && apm.metric == EDIT_DISTANCE) return;
         ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
-        filter_edit_distance_occurrences<cm>(occ, costs ? costs->max_errors() : errors);
+        // with the Hamming distance, every position has one alignment, so no occurrence is redundant
+        if (apm.metric == EDIT_DISTANCE) filter_edit_distance_occurrences<cm>(occ, errors);
     };
 
     if (apm.bestmap) locate_best<cm>(apm.max_errors, apm.bestmap_strata, strand.occurrences, locate_with_bound);

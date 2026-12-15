@@ -64,6 +64,9 @@ static constexpr uint32_t aprx_occ_err_bits = 8;  // error counts up to 2^8 - 1 
 // the largest length of an approximate occurrence (see aprx_occ_t)
 static constexpr uint64_t aprx_occ_max_len = (uint64_t(1) << aprx_occ_len_bits) - 1;
 
+// the largest error count of an approximate occurrence, its cost with an error model (see aprx_occ_t)
+static constexpr uint64_t aprx_occ_max_err = (uint64_t(1) << aprx_occ_err_bits) - 1;
+
 /**
  * @brief throws std::invalid_argument if an occurrence can be longer than aprx_occ_max_len
  * @param max_len the largest length of an occurrence (m for the Hamming distance, m + k for the edit distance)
@@ -547,8 +550,7 @@ struct apm_params_t {
     bool lower_upper_bounds = true;
 
     /* with an error model: true <=> apm_model_plan runs the anchored search instead of the searches of the scheme if
-       the anchor occurs at most as often as the first part of each search; false <=> the searches of the scheme are
-       run */
+       the anchor occurs rarely enough; false <=> the searches of the scheme are run */
     bool anchored_search = true;
 };
 

@@ -113,7 +113,8 @@ a mode. A build mode writes the index to `<input_file>.<tool>[-<support>]` (anot
 (one or more files). Patterns are read in the Pizza&Chili format, as FASTA, FASTQ or one per line, or from stdin. The
 query modes run on all available threads (another number can be given with `-p`); with `-m <file> <name>`,
 `RESULT key=value ...` lines are appended to a file.
-Temporary files are written to the directory `MOVE_R_TMPDIR` (default: the temporary directory of the system).
+The construction writes its temporary files next to the input file, or if its path contains no directory, into the
+directory `MOVE_R_TMPDIR` (default: the temporary directory of the system).
 
 ### move-r
 
@@ -145,6 +146,46 @@ Temporary files are written to the directory `MOVE_R_TMPDIR` (default: the tempo
   `top`), computed from its located occurrences (index built with `-docs`).
   `move-rb docs -report top -top 3 genomes.fa.move-rb-locate reads.fa`
 - **info**: prints the support, the parameters and the sizes of the data structures of an index.
+
+#### Error model
+
+By default, `count` and `locate` report the occurrences whose alignment has at most `k` errors, where each
+substitution, insertion and deletion has cost 1. The following options state a different error model; all occurrences
+of the query are reported. In a rule, `<ops>` consists of the letters `s` (substitution), `i` (insertion: a pattern symbol absent
+from the text), `d` (deletion: a text symbol absent from the pattern) and `o` (opening a gap), and `<range>` is
+`<a>:<b>`, `<a>:`, `:<b>` or `<i>`, positions of the pattern, where negative values count from the end (`-3:` are the
+last three positions).
+
+| Option | Default | Description |
+|---|---|---|
+| `-d <distance>` | `hamming` | `hamming` or `edit` |
+| `-cost <ops>=<cost>[@<range>][/<from>,<to>]` | 1 per error, opening a gap 0 | the cost of these operations in the range, for substitutions optionally only of a pattern symbol in `<from>` by a text symbol in `<to>`; `inf` forbids them, and a later rule overrides an earlier one |
+| `-max <ops>=<n>[@<range>]` | none | at most `n` of these operations in the range |
+| `-exact <range>` | none | no errors in the range |
+| `-class <from>,<to>[@<range>]` | none | a pattern symbol in `<from>` also matches the text symbols in `<to>`, but not vice versa |
+| `-score <score>` | none | `cfd`, `mit` or a file with one line `<position> <pattern symbol> <text symbol> <factor>` per substitution: a score in [0, 1] that multiplies one factor per substitution; a substitution that no factor applies to is not allowed |
+| `-min-score <score>` | none | with `-score`, report the occurrences whose score is at least this; it also sets `-k`, the cost of the threshold, so `-k` must not be given |
+| `-iupac` | off | an IUPAC code in a pattern matches each of its bases |
+| `-qual` | off | for FASTQ patterns, the cost of substituting a pattern symbol is its Phred quality |
+| `-models <file>` | none | one line `<name> <rules>` per pattern, with further rules for this pattern |
+| `-tau <cost>` | `auto` | substitutions of lower cost are not counted as errors by the search scheme |
+| `-rc <b>` | `on` | with `-sam`, `-paf`, `-bed` or `-strings`, also search the reverse complement of each pattern |
+
+Examples:
+
+- CRISPR off-target sites of guides followed by `NGG`, with at most 3 mismatches, one inserted and one deleted symbol:
+  `move-rb locate -iupac -exact -3: -d edit -k 5 -max s=3 -max i=1 -max d=1 -bed sites.bed genome.fa.move-rb-locate guides.fa`
+- at most 2 mismatches in the 12 positions before the suffix and at most 4 in total:
+  `move-rb locate -iupac -exact -3: -k 4 -max s=2@-15:-3 -bed sites.bed genome.fa.move-rb-locate guides.fa`
+- one gap of at most two symbols and at most 2 mismatches:
+  `move-rb locate -d edit -k 4 -max s=2 -max o=1 -max id=2 -paf out.paf genome.fa.move-rb-locate reads.fa`
+- bisulfite-converted reads, in which a `T` of the read also matches a `C` of the genome:
+  `move-rb locate -class T,C -d edit -k 3 -sam out.sam genome.fa.move-rb-locate reads.fq`
+- substitution costs per position and symbol pair (a score as a sum of costs):
+  `move-rb locate -d hamming -k 70 -cost s=12@0/A,G -cost s=25@5/C,T -bed sites.bed genome.fa.move-rb-locate guides.fa`
+- off-target sites whose CFD score is at least 0.2, and whose MIT score is at least 0.05:
+  `move-rb locate -iupac -score cfd -min-score 0.2 -bed sites.bed genome.fa.move-rb-locate guides.fa`
+  `move-rb locate -iupac -score mit -min-score 0.05 -bed sites.bed genome.fa.move-rb-locate guides.fa`
 
 ### Other tools
 

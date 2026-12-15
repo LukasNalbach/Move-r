@@ -48,8 +48,10 @@ uint32_t apm_edit<idx_t, query_support>::ext_trie_child(uint32_t parent, uint8_t
 }
 
 template <typename idx_t, query_support_t query_support>
-auto apm_edit<idx_t, query_support>::entry_of(string_map_t& map, const node_t& node, uint64_t err, uint16_t cost, bool& inserted,
-    uint64_t counters, uint64_t min_counters) const -> model_entry_t&
+template <typename counters_t>
+auto apm_edit<idx_t, query_support>::entry_of(string_map_t<counters_t>& map, const node_t& node, uint64_t err,
+    uint16_t cost, bool& inserted, const counters_t& counters, const counters_t& min_counters) const
+    -> model_entry_t<counters_t>&
 {
     auto [b, e] = node.ctx.forward_sa_interval();
     string_key_t key{b, e, node.ctx.pattern_length()};
@@ -60,14 +62,15 @@ auto apm_edit<idx_t, query_support>::entry_of(string_map_t& map, const node_t& n
     commit_copy(copy);
     copy.ctx.set_errors(err);
     copy.set_match_len(0);
-    model_entry_t& entry = map.emplace(key, model_entry_t{std::move(copy), cost}).first->second;
+    model_entry_t<counters_t>& entry = map.emplace(key, model_entry_t<counters_t>{std::move(copy), cost}).first->second;
     entry.counters = counters;
     entry.min_counters = min_counters;
     return entry;
 }
 
 template <typename idx_t, query_support_t query_support>
-void apm_edit<idx_t, query_support>::add_member(model_entry_t& entry, const model_member_t& mem)
+template <typename counters_t>
+void apm_edit<idx_t, query_support>::add_member(model_entry_t<counters_t>& entry, const model_member_t& mem)
 {
     auto it = std::find_if(entry.members.begin(), entry.members.end(),
         [&](const model_member_t& x) { return x.ext == mem.ext; });
@@ -84,11 +87,12 @@ void apm_edit<idx_t, query_support>::add_member(model_entry_t& entry, const mode
 }
 
 template <typename idx_t, query_support_t query_support>
-void apm_edit<idx_t, query_support>::insert_or_lower(string_map_t& map, const node_t& node, uint64_t err, uint16_t cost,
-    uint64_t counters, uint64_t min_counters) const
+template <typename counters_t>
+void apm_edit<idx_t, query_support>::insert_or_lower(string_map_t<counters_t>& map, const node_t& node, uint64_t err,
+    uint16_t cost, const counters_t& counters, const counters_t& min_counters) const
 {
     bool inserted;
-    model_entry_t& entry = entry_of(map, node, err, cost, inserted, counters, min_counters);
+    model_entry_t<counters_t>& entry = entry_of(map, node, err, cost, inserted, counters, min_counters);
     if (inserted) return;
 
     if (!entry.members.empty()) {
@@ -97,7 +101,7 @@ void apm_edit<idx_t, query_support>::insert_or_lower(string_map_t& map, const no
     }
 
     if (err < entry.node.ctx.errors()) entry.node.ctx.set_errors(err);
-    entry.min_counters = apm_costs_t::min_counters(entry.min_counters, min_counters);
+    entry.min_counters = _params.costs->min_counters(entry.min_counters, min_counters);
 
     if (cost < entry.cost) {
         entry.cost = cost;
@@ -106,11 +110,12 @@ void apm_edit<idx_t, query_support>::insert_or_lower(string_map_t& map, const no
 }
 
 template <typename idx_t, query_support_t query_support>
-void apm_edit<idx_t, query_support>::insert_members(string_map_t& map, const node_t& node,
+template <typename counters_t>
+void apm_edit<idx_t, query_support>::insert_members(string_map_t<counters_t>& map, const node_t& node,
     const std::vector<model_member_t>& members) const
 {
     bool inserted;
-    model_entry_t& entry = entry_of(map, node, members.front().err, members.front().cost, inserted);
+    model_entry_t<counters_t>& entry = entry_of(map, node, members.front().err, members.front().cost, inserted);
 
     // an entry without members represents its own string; this string becomes the member with the empty extension
     if (!inserted && entry.members.empty()) {
@@ -118,15 +123,16 @@ void apm_edit<idx_t, query_support>::insert_members(string_map_t& map, const nod
     }
 
     // the counters of the members are not kept
-    entry.min_counters = 0;
+    entry.min_counters = {};
 
     for (const model_member_t& mem : members) add_member(entry, mem);
 }
 
 template <typename idx_t, query_support_t query_support>
-void apm_edit<idx_t, query_support>::narrow_to_members(string_map_t& map, direction_t dir) const
+template <typename counters_t>
+void apm_edit<idx_t, query_support>::narrow_to_members(string_map_t<counters_t>& map, direction_t dir) const
 {
-    string_map_t narrowed;
+    string_map_t<counters_t> narrowed;
     std::vector<inp_t> exts; // the symbols of the extension of each member, in the order of the extension
     std::vector<model_member_t> members;
 
@@ -232,7 +238,9 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
         node_set_t found = search(P, scheme);
         nodes = std::move(found.contexts());
     } else {
-        nodes = with_edit_distance_word(costs.max_errors(), [&]<typename word_t>() { return search_model<word_t>(P, scheme); });
+        nodes = with_edit_distance_word(costs.max_errors(), [&]<typename word_t>() {
+            return costs.with_counters([&]<typename counters_t>() { return search_model<word_t, counters_t>(P, scheme); });
+        });
     }
 
     /* the cheapest valid alignment of P against a prefix of the text string of each context: [0..nodes.size()-1]
@@ -341,7 +349,7 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
 }
 
 template <typename idx_t, query_support_t query_support>
-template <typename matrix_word_t>
+template <typename matrix_word_t, typename counters_t>
 auto apm_edit<idx_t, query_support>::search_model(const inp_t& P, const search_scheme_t& scheme) const -> std::vector<node_t>
 {
     const apm_costs_t& costs = *_params.costs;
@@ -366,8 +374,8 @@ auto apm_edit<idx_t, query_support>::search_model(const inp_t& P, const search_s
     std::vector<edit_distance_matrix<matrix_word_t>> matrices(2 * p);
 
     // the contexts found by the searches, the contexts reached after the previous step and after the current step
-    string_map_t result, step_contexts, next_step_contexts;
-    std::vector<model_entry_t*> order;
+    string_map_t<counters_t> result, step_contexts, next_step_contexts;
+    std::vector<model_entry_t<counters_t>*> order;
 
     /* the dynamic program over the costs, if apm_costs_t::bounds_costs(), or with counters if every lower bound of the
        searches is 0; it discards the cells in which a counter exceeds its bound for every alignment; if
@@ -375,8 +383,8 @@ auto apm_edit<idx_t, query_support>::search_model(const inp_t& P, const search_s
        members (see process_part) */
     bool no_lower_bounds = true;
     for (const search_t& S : plan_scheme.S) for (const search_step_t& step : S) no_lower_bounds &= step.k_min == 0;
-    apm_cost_band cost_band;
-    apm_cost_band* band = costs.bounds_costs() || (costs.num_counters() > 0 && no_lower_bounds) ? &cost_band : nullptr;
+    apm_cost_band<counters_t> cost_band;
+    apm_cost_band<counters_t>* band = costs.bounds_costs() || (costs.num_counters() > 0 && no_lower_bounds) ? &cost_band : nullptr;
     const bool prune = band != nullptr && costs.prunes();
 
     for (const search_t& S : plan_scheme.S) {
@@ -417,7 +425,7 @@ auto apm_edit<idx_t, query_support>::search_model(const inp_t& P, const search_s
             order.clear();
             for (auto& entry : step_contexts) order.emplace_back(&entry.second);
 
-            std::sort(order.begin(), order.end(), [](const model_entry_t* x, const model_entry_t* y) {
+            std::sort(order.begin(), order.end(), [](const model_entry_t<counters_t>* x, const model_entry_t<counters_t>* y) {
                 return x->node.ctx.pattern_length() < y->node.ctx.pattern_length();
             });
 
@@ -427,9 +435,9 @@ auto apm_edit<idx_t, query_support>::search_model(const inp_t& P, const search_s
                 2 * edit_distance_matrix<matrix_word_t>::max_supported_errors - S[p_idx].k_max,
                 order.back()->node.ctx.pattern_length() - order.front()->node.ctx.pattern_length());
 
-            for (model_entry_t* entry : order) {
+            for (model_entry_t<counters_t>* entry : order) {
                 if (entry->covered) continue;
-                process_part<matrix_word_t>(*entry, part, partition.beg(S[p_idx].part),
+                process_part<matrix_word_t, counters_t>(*entry, part, partition.beg(S[p_idx].part),
                     partition.end(S[p_idx].part), dirs[p_idx], outer, collect_as_members,
                     prune && (p_idx + 1 == p || (collect_as_members && costs.num_counters() == 0)),
                     S[p_idx].k_min, S[p_idx].k_max, matrix, band, step_contexts, depth, next_step_contexts);
@@ -477,11 +485,12 @@ auto apm_edit<idx_t, query_support>::search_model(const inp_t& P, const search_s
 }
 
 template <typename idx_t, query_support_t query_support>
-template <typename matrix_word_t>
-void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, const directional_substring<inp_t>& part,
-    uint64_t beg, uint64_t end, direction_t dir, bool outer, bool collect_as_members, bool prune, uint64_t k_min,
-    uint64_t k_max, edit_distance_matrix<matrix_word_t>& matrix, apm_cost_band* band, string_map_t& step_contexts,
-    uint64_t depth, string_map_t& target) const
+template <typename matrix_word_t, typename counters_t>
+void apm_edit<idx_t, query_support>::process_part(const model_entry_t<counters_t>& entry,
+    const directional_substring<inp_t>& part, uint64_t beg, uint64_t end, direction_t dir, bool outer,
+    bool collect_as_members, bool prune, uint64_t k_min, uint64_t k_max, edit_distance_matrix<matrix_word_t>& matrix,
+    apm_cost_band<counters_t>* band, string_map_t<counters_t>& step_contexts, uint64_t depth,
+    string_map_t<counters_t>& target) const
 {
     const apm_costs_t& costs = *_params.costs;
     const uint64_t err_in = entry.node.ctx.errors(); // the error count of the context of entry
@@ -498,7 +507,7 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
     std::vector<model_member_t> cell_members; // the members of a cell that are inserted (see insert_cell)
 
     // appends the members of an entry to a list, relative to the cell in which their alignments start
-    auto append_members = [&](const model_entry_t& members_entry, std::vector<path_member_t>& list) {
+    auto append_members = [&](const model_entry_t<counters_t>& members_entry, std::vector<path_member_t>& list) {
         const uint16_t err = members_entry.node.ctx.errors(), cost = members_entry.cost;
         if (members_entry.members.empty()) list.emplace_back(path_member_t{0, 0, 0});
 
@@ -517,7 +526,9 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
 
     /* inserts the alignments that end in a cell of a path with error count err, cost cost and counters counters: of the
        string of node if list is no_list, else of the members of the list */
-    auto insert_cell = [&](const node_t& node, uint32_t list, uint64_t err, uint64_t cost, uint64_t counters, uint64_t min_counters) {
+    auto insert_cell = [&](const node_t& node, uint32_t list, uint64_t err, uint64_t cost, const counters_t& counters,
+        const counters_t& min_counters
+    ) {
         auto valid = [&](uint64_t e, uint64_t c) {
             return k_min <= e && e <= k_max && c <= costs.bound();
         };
@@ -553,23 +564,23 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
         struct free_extension_t {
             search_context_t<query_support> ctx;
             uint16_t cost;
-            uint64_t counters;
-            uint64_t min_counters;
+            counters_t counters;
+            counters_t min_counters;
         };
 
         // the current node with the cost and the counters of its path; a node with one extension is continued with it
         // (see apm_dfs_children)
         node_t node = std::move(start);
         uint16_t cost = entry.cost;
-        uint64_t counters = entry.counters;
-        uint64_t min_counters = entry.min_counters;
+        counters_t counters = entry.counters;
+        counters_t min_counters = entry.min_counters;
         bool has_node = true;
 
         // [0..stack.size()-1] path_costs[y], path_counters[y] and path_min_counters[y] are the cost and the counters of
         // the path of stack[y]
         std::vector<uint16_t> path_costs;
-        std::vector<uint64_t> path_counters;
-        std::vector<uint64_t> path_min_counters;
+        std::vector<counters_t> path_counters;
+        std::vector<counters_t> path_min_counters;
 
         auto push = [&](free_extension_t&& ext) {
             stack.emplace_back(child_of(node, ext.ctx));
@@ -607,12 +618,12 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
                 uint64_t r = costs.rank(c);
                 const bool is_match = costs.matches(pos, r);
                 uint64_t next_cost = cost + (is_match ? 0 : costs.sub(pos, r));
-                const uint64_t increment = is_match ? 0 : costs.sub_count(pos);
+                const counters_t increment = is_match ? counters_t {} : costs.sub_count<counters_t>(pos);
                 if (band != nullptr && (next_cost > costs.bound() || costs.exceeds(min_counters + increment))) continue;
                 auto [next_ctx, ok] = node.ctx.extend(c, dir);
                 if (!ok) continue;
                 children.add(free_extension_t{next_ctx, uint16_t(std::min<uint64_t>(next_cost, apm_forbidden)),
-                    counters + increment, min_counters + increment}, push);
+                    costs.add_counters(counters, increment), costs.add_counters(min_counters, increment)}, push);
             }
 
             if (!children.has_one()) continue;
@@ -638,7 +649,7 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
     auto final_cost = [&](uint64_t row) -> uint16_t { return band != nullptr ? band->final_cost(row) : 0; };
 
     // the context of the step that equals a context reached in a row in [1..depth], or nullptr
-    auto context_of_step = [&](const node_t& node, uint64_t row) -> model_entry_t* {
+    auto context_of_step = [&](const node_t& node, uint64_t row) -> model_entry_t<counters_t>* {
         if (row > depth) return nullptr;
         auto [b, e] = node.ctx.forward_sa_interval();
         auto it = step_contexts.find(string_key_t{b, e, node.ctx.pattern_length()});
@@ -675,8 +686,8 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
     auto insert_final = [&](const node_t& node, uint32_t list, bool restarted, uint64_t row) {
         const uint64_t err = matrix(row, part.size());
         const uint16_t cost = final_cost(row);
-        const uint64_t counters = band != nullptr ? band->final_counters(row) : 0;
-        const uint64_t min_counters = band != nullptr ? band->final_min_counters(row) : 0;
+        const counters_t counters = band != nullptr ? band->final_counters(row) : counters_t {};
+        const counters_t min_counters = band != nullptr ? band->final_min_counters(row) : counters_t {};
         if (cost == apm_forbidden || (path_prunes(list, restarted) && is_covered(row, cost))) return;
 
         if (path_prunes(list, restarted) && k_min <= err && err <= k_max && !costs.exceeds(counters)) {
@@ -739,7 +750,7 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t& entry, co
         /* if the node is a context of the step whose error count puts its cells of this row into the band (see
            edit_distance_matrix::add_alignment_start), the matrices are restarted with it, and its members are added to
            the members of the path */
-        model_entry_t* step_ctx = context_of_step(node, row);
+        model_entry_t<counters_t>* step_ctx = context_of_step(node, row);
         const uint64_t step_err = step_ctx != nullptr ? step_ctx->node.ctx.errors() : k_max + 1;
         const bool restart = step_err <= k_max && step_err + row >= err_in;
         bool alive = matrix.compute_row(row, sym);

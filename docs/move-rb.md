@@ -300,6 +300,15 @@ substitutions, insertions, deletions and gap openings per range of P and per sym
 operations in a range, symbol classes and IUPAC codes. It is compiled for a pattern; the cost of an occurrence is
 reported as its error count.
 
+A model can also have a score in [0, 1] (`apm_score_t`), which multiplies one factor per substitution, by its position
+in P and its symbols: `parse_apm_score` reads the published factors of the CFD score (`cfd`), those of the MIT score
+(`mit`), which also divides by the square of the number of substitutions and by a term of their mean distance, or a
+table of a file. `set_apm_min_score` sets the threshold of the score and returns the cost bound of the search, which
+restricts the product of the factors: a cost is the logarithm of a factor, scaled such that the threshold costs 255,
+the largest cost an occurrence stores, and rounded down. The search then reports the occurrences whose exact score
+reaches the threshold (`apm_costs_t::score_reaches`). A substitution that no factor applies to is not allowed, and the
+score is only supported for the Hamming distance.
+
 ```cpp
 #include <move_rb/move_rb.hpp>
 

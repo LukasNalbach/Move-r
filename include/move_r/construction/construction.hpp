@@ -103,8 +103,11 @@ public:
             if (fd >= 0) platform::close(fd);
             file = path_to_open;
             fd = platform::open_pinned(file);
-            if (fd >= 0 && !std::filesystem::exists(path())) { platform::close(fd); fd = -1; }
+            if (fd >= 0 && !can_reopen()) { platform::close(fd); fd = -1; }
         }
+
+        // returns whether the file can be reopened through the descriptor
+        bool can_reopen() const { return fd >= 0 && std::filesystem::exists(path()); }
 
         // returns the path through which the file of the descriptor is reopened
         std::string path() const { return platform::reopen_path(fd, file); }

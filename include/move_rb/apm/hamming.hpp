@@ -105,8 +105,12 @@ protected:
        (CIGAR mode); they then clear _path_mismatches and _cigars first */
     mutable bool _computes_cigars = false;
 
-    /* the mismatches on the current path of the depth-first search (CIGAR mode only): [0..number of mismatches on the
-       path - 1] (position in P, text symbol) of the i-th mismatch on the path */
+    /* set by search_model: true <=> it keeps the mismatches of the current path in _path_mismatches, because the
+       CIGARs are computed or the model has a score (see apm_costs_t::scores) */
+    mutable bool _tracks_path = false;
+
+    /* the mismatches on the current path of the depth-first search (only if _computes_cigars or _tracks_path):
+       [0..number of mismatches on the path - 1] (position in P, text symbol) of the i-th mismatch on the path */
     mutable std::vector<std::pair<uint64_t, uint8_t>> _path_mismatches;
 
     /* the CIGARs of the located contexts (CIGAR mode only): [0..number of located contexts - 1] the CIGAR of the
@@ -218,6 +222,14 @@ public:
      */
     template <query_support_t query_support>
     auto search_model(const inp_t& P, const search_scheme_t& scheme) const -> search_context_set_t<query_support>;
+
+    /**
+     * @brief executes search_model with the packed counters of the type counters_t (see apm_costs_t::counter_words)
+     * @tparam query_support COUNT or LOCATE
+     * @tparam counters_t the type of the packed counters
+     */
+    template <query_support_t query_support, typename counters_t>
+    auto search_model_counted(const inp_t& P, const search_scheme_t& scheme) const -> search_context_set_t<query_support>;
 };
 
 #include <move_rb/apm/hamming.tpp>

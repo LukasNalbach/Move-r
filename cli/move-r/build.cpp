@@ -123,7 +123,7 @@ void build()
             .measurement_file = cli.measurement(),
             .mf_mds = cli.measurement_mds(),
             .text_name = cli.text_name,
-            .fasta = fasta.fasta_input(fasta_direct)
+            .fasta = fasta.fasta_input(fasta_direct, construction_mode)
         });
     };
 

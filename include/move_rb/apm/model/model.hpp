@@ -33,6 +33,13 @@
 #define MOVE_R_MOVE_RB_APM_MODEL_MODEL_HPP
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <sstream>
 #include <tuple>
 #include <optional>
 #include <cstdint>
@@ -47,7 +54,9 @@
 
 #include <move_rb/apm/query.hpp>
 #include <move_rb/apm/cigar.hpp>
+#include <move_rb/apm/model/score_tables.hpp>
 #include <misc/fasta.hpp>
+#include <misc/parse.hpp>
 
 /**
  * @brief the operations of an alignment of a pattern P against a text window, as bits of a mask (named after the
@@ -63,12 +72,96 @@ enum apm_op_t : uint8_t {
 // the cost of an operation that is not allowed
 static constexpr uint16_t apm_forbidden = std::numeric_limits<uint16_t>::max();
 
-// the largest number of counters: the counters of an alignment are packed into one word, one byte lane per counter
-static constexpr uint64_t apm_max_counters = sizeof(uint64_t);
+/* the counters of an alignment are packed into words of apm_counter_word_bits bits, in lanes of the same width (see
+   apm_counter_lane_bits); a lane does not cross the boundary of a word */
+static constexpr uint64_t apm_counter_word_bits = std::numeric_limits<uint64_t>::digits;
 
-/* the largest upper bound of a counter; with the bias of the lanes (see apm_costs_t::exceeds), the highest bit of a
-   lane is set iff its counter exceeds its bound */
-static constexpr uint64_t apm_max_counter_bound = std::numeric_limits<int8_t>::max();
+/* the number of words of the wide counters (512 bits, the width of an AVX-512 register); the counters of a query that
+   fit into one word take one word (see apm_costs_t::counter_words) */
+static constexpr uint64_t apm_wide_counter_words = 8;
+
+// the smallest width of a counter lane in bits (see apm_costs_t::add_counters)
+static constexpr uint64_t apm_min_counter_lane_bits = 3;
+
+// the largest number of counters of a query (with bounds of at most 3)
+static constexpr uint64_t apm_max_counters = apm_wide_counter_words * (apm_counter_word_bits / apm_min_counter_lane_bits);
+
+// the largest upper bound of a counter
+static constexpr uint64_t apm_max_counter_bound = std::numeric_limits<uint16_t>::max();
+
+/**
+ * @brief returns the width in bits of the counter lanes of a query whose largest counter bound is max_bound: a lane
+ *        holds max_bound + 1 (a counter that exceeds its bound, see apm_costs_t::add_counters) plus the bias of
+ *        apm_costs_t::exceeds without a carry into the next lane
+ */
+inline constexpr uint64_t apm_counter_lane_bits(uint64_t max_bound)
+{ return std::max<uint64_t>(apm_min_counter_lane_bits, std::bit_width(max_bound) + 1); }
+
+// returns the number of counter lanes in one word of a query whose largest counter bound is max_bound
+inline constexpr uint64_t apm_counter_lanes_per_word(uint64_t max_bound)
+{ return apm_counter_word_bits / apm_counter_lane_bits(max_bound); }
+
+// returns the largest number of counters of a query whose largest counter bound is max_bound
+inline constexpr uint64_t apm_max_counters_with_bound(uint64_t max_bound)
+{ return apm_wide_counter_words * apm_counter_lanes_per_word(max_bound); }
+
+/**
+ * @brief packed counters in num_words words of apm_counter_word_bits bits; the operators work word by word, so that a
+ *        carry or a borrow does not cross into the next word, and the compiler can vectorize them
+ * @tparam num_words the number of words: 1, or apm_wide_counter_words (see apm_costs_t::counter_words)
+ */
+template <uint64_t num_words>
+struct apm_counters {
+    std::array<uint64_t, num_words> words {};
+
+    // returns the first num_words words of x
+    template <uint64_t other_words>
+    static apm_counters first_words_of(const apm_counters<other_words>& x)
+    {
+        static_assert(num_words <= other_words);
+        apm_counters result;
+        for (uint64_t w = 0; w < num_words; w++) result.words[w] = x.words[w];
+        return result;
+    }
+
+    // returns whether a bit is set
+    bool any() const
+    {
+        uint64_t bits = 0;
+        for (uint64_t w = 0; w < num_words; w++) bits |= words[w];
+        return bits != 0;
+    }
+
+    // returns op(a.words[w], b.words[w]) for every word w
+    template <typename op_t>
+    static apm_counters word_wise(const apm_counters& a, const apm_counters& b, op_t op)
+    {
+        apm_counters result;
+        for (uint64_t w = 0; w < num_words; w++) result.words[w] = op(a.words[w], b.words[w]);
+        return result;
+    }
+
+    friend bool operator==(const apm_counters& a, const apm_counters& b) = default;
+    friend apm_counters operator+(const apm_counters& a, const apm_counters& b) { return word_wise(a, b, std::plus<uint64_t>()); }
+    friend apm_counters operator-(const apm_counters& a, const apm_counters& b) { return word_wise(a, b, std::minus<uint64_t>()); }
+    friend apm_counters operator&(const apm_counters& a, const apm_counters& b) { return word_wise(a, b, std::bit_and<uint64_t>()); }
+    friend apm_counters operator|(const apm_counters& a, const apm_counters& b) { return word_wise(a, b, std::bit_or<uint64_t>()); }
+    friend apm_counters operator~(const apm_counters& a) { return word_wise(a, a, [](uint64_t x, uint64_t) { return ~x; }); }
+
+    friend apm_counters operator<<(const apm_counters& a, uint64_t shift)
+    { return word_wise(a, a, [shift](uint64_t x, uint64_t) { return x << shift; }); }
+
+    friend apm_counters operator>>(const apm_counters& a, uint64_t shift)
+    { return word_wise(a, a, [shift](uint64_t x, uint64_t) { return x >> shift; }); }
+
+    apm_counters& operator+=(const apm_counters& b) { return *this = *this + b; }
+};
+
+// the counters of a query whose counters fit into one word
+using apm_narrow_counters = apm_counters<1>;
+
+// the counters of a query whose counters do not fit into one word
+using apm_wide_counters = apm_counters<apm_wide_counter_words>;
 
 /**
  * @brief returns a + b, or apm_forbidden if a + b exceeds bound (bound < apm_forbidden, so the sum also exceeds it if
@@ -112,7 +205,7 @@ struct apm_cost_rule_t {
  *         apm_cost_rule_t) */
 struct apm_counter_t {
     uint8_t ops = 0;
-    uint8_t max = 0; // at most apm_max_counter_bound
+    uint16_t max = 0; // at most apm_max_counter_bound
     apm_range_t range;
 };
 
@@ -121,6 +214,54 @@ struct apm_class_t {
     std::string from;
     std::string to;
     apm_range_t range;
+};
+
+/** @brief how the factors of a score are combined into the score of an alignment (see apm_score_t) */
+enum apm_score_kind_t : uint8_t {
+    APM_SCORE_NONE = 0,    // the query has no score
+    APM_SCORE_PRODUCT = 1, // the product of the factors of the substitutions, as in the CFD score
+    /* the product of the factors, divided by the square of the number of substitutions and by (s - d) / s * 4 + 1,
+       where d is the mean distance between two substitutions that follow each other and s is the distance between the
+       first and the last scored position (19 for the 20 positions of a protospacer); the two divisors are 1 for fewer
+       than two substitutions, as in the MIT score */
+    APM_SCORE_MIT = 2
+};
+
+/** @brief a factor of a score: substituting the symbol from at position pos of P by the text symbol to multiplies the
+ *         score of the alignment by factor (at most 1; 0: the substitution is not allowed) */
+struct apm_score_factor_t {
+    uint64_t pos = 0;
+    char from = 0;
+    char to = 0;
+    double factor = 1;
+};
+
+/**
+ * @brief a score of an alignment in [0, 1]: one factor per substitution, by its position in P and its symbols; the
+ *        alignment is valid if its score is at least min_score
+ *
+ * A substitution that no factor applies to is not allowed, so the factors state which substitutions the score covers.
+ * The search restricts the product of the factors, whose logarithm is a sum: a factor f has the cost
+ * floor(-log10(f) * scale), and the cost bound is ceil(-log10(min_score) * scale), where scale is the largest number
+ * with a cost bound of at most aprx_occ_max_err (see set_apm_min_score). The rounded costs also admit alignments whose
+ * score is slightly below min_score, which the exact score discards (see apm_costs_t::score_reaches). With
+ * APM_SCORE_MIT, the two further divisors are at least 1, so the product of the factors is an upper bound on the
+ * score, and they restrict the number of substitutions (see max_substitutions).
+ */
+struct apm_score_t {
+    apm_score_kind_t kind = APM_SCORE_NONE;
+    double min_score = 0;
+    double scale = 1; // a cost is the logarithm of a factor times this
+    std::vector<apm_score_factor_t> factors;
+
+    // returns the cost of a factor in the search
+    uint16_t cost_of(double factor) const;
+
+    // returns the cost bound of the search, the cost of min_score
+    uint16_t bound() const;
+
+    // returns the largest number of substitutions of a valid alignment, or 0 if the score does not restrict it
+    uint64_t max_substitutions() const;
 };
 
 /* with APM_COST_DP_AUTO, the cost DP runs if the cost bound allows at most this share of apm_costs_t::max_errors()
@@ -155,8 +296,9 @@ enum apm_cost_dp_t : uint8_t {
  */
 struct apm_model_t {
     std::vector<apm_cost_rule_t> costs; // applied in this order (an operation has the cost of the last rule that applies to it)
-    std::vector<apm_counter_t> counters; // at most apm_max_counters
+    std::vector<apm_counter_t> counters; // at most apm_max_counters_with_bound(the largest bound)
     std::vector<apm_class_t> classes;
+    apm_score_t score; // applied before the cost rules, so that they override it
     bool iupac = false;   // an IUPAC code in P matches each of its bases (A, C, G, T)
     // the cost of substituting P[i] is the Phred quality score of P[i] (before the cost rules are applied)
     bool quality = false;
@@ -169,8 +311,8 @@ struct apm_model_t {
     // returns whether the model is the default model
     bool is_default() const
     {
-        return costs.empty() && counters.empty() && classes.empty() && !iupac && !quality && tau == 0 &&
-            cost_dp == APM_COST_DP_AUTO;
+        return costs.empty() && counters.empty() && classes.empty() && score.kind == APM_SCORE_NONE && !iupac &&
+            !quality && tau == 0 && cost_dp == APM_COST_DP_AUTO;
     }
 };
 
@@ -207,6 +349,22 @@ apm_counter_t parse_apm_counter(std::string_view str);
 apm_class_t parse_apm_class(std::string_view str);
 
 /**
+ * @brief parses a score "cfd", "mit" or the path of a table with one line "<position> <symbol of P> <text symbol>
+ *        <factor>" per substitution, separated by white space (see apm_score_t); min_score is not set
+ * @param str the name or the path
+ */
+apm_score_t parse_apm_score(const std::string& str);
+
+/**
+ * @brief sets the threshold of the score of a model and derives what its search needs: the scale of the costs, the
+ *        cost bound and, with the MIT score, a counter of the substitutions (see apm_score_t)
+ * @param model the model, with a score
+ * @param min_score the threshold, in (0, 1]
+ * @return the cost bound of the search
+ */
+uint16_t set_apm_min_score(apm_model_t& model, double min_score);
+
+/**
  * @brief an error model compiled for one pattern P and the alphabet of an index: the cost of every operation at every
  *        position of P, the counters incremented by each operation, and the bounds on the numbers of errors in the
  *        search derived from them
@@ -214,25 +372,23 @@ apm_class_t parse_apm_class(std::string_view str);
  * Text symbols are addressed by their rank in the effective alphabet of the index (alph_map[c] - 1). A deletion lies
  * at a boundary b in [1, m - 1], between P[b - 1] and P[b]. The search counts every insertion and deletion and every
  * substitution with a cost of at least tau (see tau()) as an error; the other substitutions and the matches by a class
- * are free. The counters of an alignment are packed into one word with one byte lane per counter (see
- * apm_max_counters).
+ * are free. The counters of an alignment are packed into one lane per counter (see apm_counter_lane_bits), in one word
+ * or, if they do not fit into one word, in apm_wide_counter_words words (see counter_words).
  */
 class apm_costs_t {
 protected:
     // ############################# TYPES AND CONSTANTS #############################
 
     static constexpr uint64_t num_byte_values = uint64_t(std::numeric_limits<uint8_t>::max()) + 1; // the number of byte values
-    static constexpr uint64_t lane_bits = std::numeric_limits<uint8_t>::digits; // the width of a counter lane in bits
-    // the highest bit of each lane
-    static constexpr uint64_t lane_high_bits = (~uint64_t(0) / std::numeric_limits<uint8_t>::max()) << (lane_bits - 1);
 
     // a label of the alignment DP with counters: the cost and the counters of an alignment of P[0, i) against M[0, j)
+    template <typename counters_t>
     struct label_t {
         uint16_t cost;
         uint8_t step;     // the operation into this label (see align_reusing)
         uint8_t state;    // the last operation: 0 (match or substitution), 1 (insertion) or 2 (deletion)
         uint32_t prev;    // index of the preceding label, or no_label
-        uint64_t counters; // packed counters
+        counters_t counters; // packed counters
     };
 
     static constexpr uint32_t no_label = std::numeric_limits<uint32_t>::max(); // the index of a missing label
@@ -245,7 +401,7 @@ protected:
     distance_metric_t _metric = EDIT_DISTANCE;
     uint64_t _num_ranks = 0; // the size of the effective alphabet of the index
     std::vector<uint8_t> _pattern; // [0..m-1] P
-    const std::vector<uint8_t>* _alph_map = nullptr; // the alphabet map of the last call of compile
+    std::vector<uint8_t> _alph_map; // the alphabet map of the last call of compile
     // [0..255] _rank[c] = the zero-based rank of byte c in the effective alphabet, or _num_ranks if c does not occur
     std::vector<uint8_t> _rank;
     // [0.._num_ranks-1] _unrank[x] = the byte of rank x
@@ -263,12 +419,12 @@ protected:
     std::vector<uint16_t> _del_open;
     /* the packed counter increments of the operations, indexed as their costs: [0..m-1] those of a substitution of
        P[i], of an insertion of P[i] and of opening a gap of insertions at P[i]; [0..m] those of a deletion and of
-       opening a gap of deletions at boundary b */
-    std::vector<uint64_t> _sub_counts;
-    std::vector<uint64_t> _ins_counts;
-    std::vector<uint64_t> _del_counts;
-    std::vector<uint64_t> _ins_open_counts;
-    std::vector<uint64_t> _del_open_counts;
+       opening a gap of deletions at boundary b; a query with counter_words() = 1 uses the first word */
+    std::vector<apm_wide_counters> _sub_counts;
+    std::vector<apm_wide_counters> _ins_counts;
+    std::vector<apm_wide_counters> _del_counts;
+    std::vector<apm_wide_counters> _ins_open_counts;
+    std::vector<apm_wide_counters> _del_open_counts;
     /* the free bytes of all positions: [0.._free_beg[m]-1]; those of P[i] are _free_syms[_free_beg[i], _free_beg[i + 1]), P[i] first */
     std::vector<uint8_t> _free_syms;
     std::vector<uint32_t> _free_beg; // [0..m] see _free_syms
@@ -279,15 +435,25 @@ protected:
     // [0..m-1] 1 <=> each error at P[i] within the cost bound is counted by a counter
     std::vector<uint8_t> _all_errors_counted;
     uint64_t _num_counters = 0;
+    uint64_t _counter_words = 1; // see counter_words
+    uint64_t _lane_bits = apm_min_counter_lane_bits; // the width of a counter lane in bits (see apm_counter_lane_bits)
+    apm_wide_counters _lane_high_bits; // the highest bit of each lane
     /* the counters: [0.._num_counters-1] counter j counts the operations _counter_ops[j] (a mask of apm_op_t) in the
        range [_counter_beg[j], _counter_end[j]) of P, at most _counter_max[j] times */
     uint8_t _counter_ops[apm_max_counters] = {};
     uint64_t _counter_beg[apm_max_counters] = {};
     uint64_t _counter_end[apm_max_counters] = {};
     uint64_t _counter_max[apm_max_counters] = {};
-    /* lane j: apm_max_counter_bound - _counter_max[j]; after adding it, the highest bit of lane j is set iff counter j
+    /* lane j: 2^(_lane_bits - 1) - 1 - _counter_max[j]; after adding it, the highest bit of lane j is set iff counter j
        exceeds its bound */
-    uint64_t _counter_bias = 0;
+    apm_wide_counters _counter_bias;
+    apm_wide_counters _counter_cap; // lane j: _counter_max[j] + 1, the value of counter j once it exceeds its bound
+    apm_score_kind_t _score_kind = APM_SCORE_NONE; // see apm_score_t
+    double _min_score = 0; // the smallest score of a valid alignment
+    // the factors of the score: [0..m * _num_ranks - 1] _score[i * _num_ranks + r] of substituting P[i] by rank r
+    std::vector<double> _score;
+    // the distance between the first and the last position of P a factor of the score applies to
+    uint64_t _score_span = 0;
     bool _affine = false; // see is_affine
     bool _bounds_costs = false; // see bounds_costs
     bool _prunes = false; // see prunes
@@ -319,14 +485,24 @@ protected:
     /**
      * @brief computes align_reusing without the bounds of the counters: one cost per cell and state of the dynamic
      *        program
+     * @tparam counters_t the type of the packed counters (see counter_words)
      * @tparam str_t contiguous range type of M (one byte per symbol)
      * @param M the text window
      * @param cigar if not nullptr, the CIGAR of the alignment is written to it
      * @param counters if not nullptr, the packed counters of the alignment are written to it
      * @param reuse see align_reusing
      */
-    template <std::ranges::contiguous_range str_t>
-    std::pair<uint64_t, uint64_t> align_without_counters(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t* counters, uint64_t reuse) const;
+    template <typename counters_t, std::ranges::contiguous_range str_t>
+    std::pair<uint64_t, uint64_t> align_without_counters(const str_t& M, cigar_t<uint8_t>* cigar, counters_t* counters,
+        uint64_t reuse) const;
+
+    /**
+     * @brief computes align_reusing for a model with counters
+     * @tparam counters_t the type of the packed counters (see counter_words)
+     * @tparam str_t contiguous range type of M (one byte per symbol)
+     */
+    template <typename counters_t, std::ranges::contiguous_range str_t>
+    std::pair<uint64_t, uint64_t> align_with_counters(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse) const;
 
 public:
     // ############################# CONSTRUCTORS #############################
@@ -415,20 +591,40 @@ public:
     // returns the cost of opening a gap of deletions at boundary b
     uint16_t del_open(uint64_t b) const { return _del_open[b]; }
 
+    /* returns the number of words of the packed counters: 1 if the counters fit into one word, else
+       apm_wide_counter_words; a search uses the type apm_counters<counter_words()> (see with_counters) */
+    uint64_t counter_words() const { return _counter_words; }
+
+    /**
+     * @brief calls fnc.template operator()<counters_t>() with the type of the packed counters of the model
+     *        (apm_counters<counter_words()>) and returns its result
+     */
+    template <typename fnc_t>
+    decltype(auto) with_counters(fnc_t&& fnc) const
+    {
+        if (_counter_words == 1) return fnc.template operator()<apm_narrow_counters>();
+        return fnc.template operator()<apm_wide_counters>();
+    }
+
     // returns the packed counter increments of a substitution of P[i]
-    uint64_t sub_count(uint64_t i) const { return _sub_counts[i]; }
+    template <typename counters_t = apm_narrow_counters>
+    counters_t sub_count(uint64_t i) const { return counters_t::first_words_of(_sub_counts[i]); }
 
     // returns the packed counter increments of an insertion of P[i]
-    uint64_t ins_count(uint64_t i) const { return _ins_counts[i]; }
+    template <typename counters_t = apm_narrow_counters>
+    counters_t ins_count(uint64_t i) const { return counters_t::first_words_of(_ins_counts[i]); }
 
     // returns the packed counter increments of a deletion at boundary b
-    uint64_t del_count(uint64_t b) const { return _del_counts[b]; }
+    template <typename counters_t = apm_narrow_counters>
+    counters_t del_count(uint64_t b) const { return counters_t::first_words_of(_del_counts[b]); }
 
     // returns the packed counter increments of opening a gap of insertions at P[i]
-    uint64_t ins_open_count(uint64_t i) const { return _ins_open_counts[i]; }
+    template <typename counters_t = apm_narrow_counters>
+    counters_t ins_open_count(uint64_t i) const { return counters_t::first_words_of(_ins_open_counts[i]); }
 
     // returns the packed counter increments of opening a gap of deletions at boundary b
-    uint64_t del_open_count(uint64_t b) const { return _del_open_counts[b]; }
+    template <typename counters_t = apm_narrow_counters>
+    counters_t del_open_count(uint64_t b) const { return counters_t::first_words_of(_del_open_counts[b]); }
 
     // returns the number of counters
     uint64_t num_counters() const { return _num_counters; }
@@ -437,17 +633,56 @@ public:
     uint64_t counter_bound(uint64_t j) const { return _counter_max[j]; }
 
     // returns whether packed counters exceed the bound of a counter
-    bool exceeds(uint64_t counters) const { return ((counters + _counter_bias) & lane_high_bits) != 0; }
+    template <typename counters_t>
+    bool exceeds(const counters_t& counters) const
+    {
+        return ((counters + counters_t::first_words_of(_counter_bias)) & counters_t::first_words_of(_lane_high_bits)).any();
+    }
 
     /* returns the lane-wise minimum of packed counters a and b that do not exceed their bounds (then the highest bit of
        each lane is 0, see exceeds) */
-    static uint64_t min_counters(uint64_t a, uint64_t b)
+    template <typename counters_t>
+    counters_t min_counters(const counters_t& a, const counters_t& b) const
     {
-        // 1 in the lowest bit of each lane in which a is at least b
-        const uint64_t a_not_less = (((a | lane_high_bits) - b) & lane_high_bits) >> (lane_bits - 1);
-        const uint64_t mask = a_not_less * ((uint64_t(1) << lane_bits) - 1);
+        const counters_t high = counters_t::first_words_of(_lane_high_bits);
+        // 1 in the lowest bit of each lane in which a is at least b, and the lanes of these bits
+        const counters_t a_not_less = (((a | high) - b) & high) >> (_lane_bits - 1);
+        const counters_t mask = (a_not_less << _lane_bits) - a_not_less;
         return (b & mask) | (a & ~mask);
     }
+
+    // returns whether the packed counters a are at most the packed counters b in every lane (neither exceeds a bound)
+    template <typename counters_t>
+    bool counters_at_most(const counters_t& a, const counters_t& b) const
+    {
+        const counters_t high = counters_t::first_words_of(_lane_high_bits);
+        return (((b | high) - a) & high) == high;
+    }
+
+    /**
+     * @brief returns the packed counters a + b, where a counter that exceeds its bound becomes its bound plus one; a
+     *        lane of a holds at most the bound plus one, and b adds at most 3 to it (an operation and the openings of
+     *        two gaps), which fits into a lane of at least apm_min_counter_lane_bits bits together with the bias
+     */
+    template <typename counters_t>
+    counters_t add_counters(const counters_t& a, const counters_t& b) const
+    {
+        const counters_t sum = a + b;
+        // 1 in the lowest bit of each lane that exceeds its bound, and the lanes of these bits
+        const counters_t exceeded = ((sum + counters_t::first_words_of(_counter_bias))
+            & counters_t::first_words_of(_lane_high_bits)) >> (_lane_bits - 1);
+        const counters_t mask = (exceeded << _lane_bits) - exceeded;
+        return (sum & ~mask) | (counters_t::first_words_of(_counter_cap) & mask);
+    }
+
+    // returns whether the model has a score, which is checked for every alignment the search finds
+    bool scores() const { return _score_kind != APM_SCORE_NONE; }
+
+    /**
+     * @brief returns whether the score of an alignment reaches the threshold (see apm_score_t)
+     * @param subs the substitutions of the alignment, as pairs (position in P, text symbol), in any order
+     */
+    bool score_reaches(std::span<const std::pair<uint64_t, uint8_t>> subs) const;
 
     /* returns whether opening a gap has a cost or is counted (then the cost and the counters of an insertion or a
        deletion depend on the preceding operation) */
@@ -557,7 +792,10 @@ public:
  * The cost of opening a gap of insertions is added at its first position: when the gap is entered (read to the right)
  * or left (read to the left). The cost of opening a gap of deletions is added at its boundary. Row i corresponds to i
  * text symbols, column c to c symbols of the part (in apm_costs_t, the rows correspond to the positions of P).
+ *
+ * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
  */
+template <typename counters_t>
 class apm_cost_band {
 protected:
     // ############################# DATA MEMBERS #############################
@@ -579,16 +817,16 @@ protected:
        passed to init and restart: [0..num_rows * _band * _states - 1] _min_counters[(i * _band + c + _cols_before - i) *
        _states + q] of cell (i, c) in state q; a cell in which a counter exceeds its bound for every alignment is
        discarded */
-    std::vector<uint64_t> _min_counters;
+    std::vector<counters_t> _min_counters;
     // the counters of the cells: [0..num_rows * _band - 1] _counters[i * _band + c + _cols_before - i] of cell (i, c)
-    std::vector<uint64_t> _counters;
+    std::vector<counters_t> _counters;
     /* the counters of the operations on the part, by the number c of symbols of the part in reading direction:
        [0.._len * _num_ranks - 1] _sub_count_vals[c * _num_ranks + r] of aligning the c-th symbol to rank r;
        [0.._len-1] _ins_count_vals[c] of inserting the c-th symbol; [0.._len] _del_count_vals[c] of a deletion after c
        symbols */
-    std::vector<uint64_t> _sub_count_vals;
-    std::vector<uint64_t> _ins_count_vals;
-    std::vector<uint64_t> _del_count_vals;
+    std::vector<counters_t> _sub_count_vals;
+    std::vector<counters_t> _ins_count_vals;
+    std::vector<counters_t> _del_count_vals;
     // the costs of the operations on the part, indexed as the counters
     std::vector<uint16_t> _sub_vals;
     std::vector<uint16_t> _ins_vals;
@@ -597,9 +835,9 @@ protected:
     std::vector<uint16_t> _ins_open_out; // [0.._len] added when a gap of insertions is left after c symbols
     std::vector<uint16_t> _del_open;     // [0.._len] added when a gap of deletions is opened after c symbols
     // the counters of opening the gaps, indexed as _ins_open_in, _ins_open_out and _del_open
-    std::vector<uint64_t> _ins_open_in_count_vals;
-    std::vector<uint64_t> _ins_open_out_count_vals;
-    std::vector<uint64_t> _del_open_count_vals;
+    std::vector<counters_t> _ins_open_in_count_vals;
+    std::vector<counters_t> _ins_open_out_count_vals;
+    std::vector<counters_t> _del_open_count_vals;
 
     // ############################# INTERNAL METHODS #############################
 
@@ -636,7 +874,7 @@ public:
      * @param restart_rows the rows [1..restart_rows] can be restarted (see restart)
      */
     void init(const apm_costs_t& costs, uint64_t beg, uint64_t end, direction_t dir, uint16_t cost_in,
-        uint64_t counters_in, uint64_t min_counters_in, uint64_t num_rows, uint64_t restart_rows = 0);
+        const counters_t& counters_in, const counters_t& min_counters_in, uint64_t num_rows, uint64_t restart_rows = 0);
 
     /**
      * @brief computes row i from row i - 1 for the next text symbol
@@ -654,7 +892,7 @@ public:
      * @param min_counters the smallest value of each counter over the alignments that start in cell (i, 0)
      * @return whether some cell of row i is at most the bound of the model
      */
-    bool restart(uint64_t i, uint16_t cost, uint64_t counters, uint64_t min_counters);
+    bool restart(uint64_t i, uint16_t cost, const counters_t& counters, const counters_t& min_counters);
 
     // ############################# QUERY METHODS #############################
 
@@ -666,11 +904,11 @@ public:
      *        and no gap opening (else 0): the dynamic program stores, for each cell, the counters of one of the cheapest
      *        alignments that end in it, starting from counters_in and from the counters passed to restart
      */
-    uint64_t final_counters(uint64_t i) const;
+    counters_t final_counters(uint64_t i) const;
 
     /* returns the smallest value of each counter over the alignments that end in the cell of row i in which the whole
        part is aligned (0 without counters) */
-    uint64_t final_min_counters(uint64_t i) const;
+    counters_t final_min_counters(uint64_t i) const;
 
     // returns the smallest cost of the cells of row i in which the part is not aligned completely, or apm_forbidden
     uint16_t min_partial_cost(uint64_t i) const;
@@ -682,18 +920,42 @@ public:
 template <typename idx_t, query_support_t query_support>
 class apm_partition;
 
+/* the anchored search is run if the anchor occurs at most apm_anchor_factor times as often as the median first part of the
+   searches of the scheme if there are fewer than apm_short_part_length positions outside the anchor per part, else if it
+   occurs at most 1 / apm_anchor_factor times as often (see apm_runs_anchored_search) */
+inline constexpr uint64_t apm_anchor_factor = 2;
+inline constexpr uint64_t apm_short_part_length = 3;
+
+/**
+ * @brief returns whether the anchored search is run instead of the searches of the scheme (see apm_model_plan), by comparing
+ *        the number of occurrences of the anchor with the median of those of the first parts of the searches
+ * @param anchor_occ the number of occurrences of the anchor
+ * @param first_occ the numbers of occurrences of the first parts of the searches (at least one); a part with free symbols
+ *        counts as occurring std::numeric_limits<uint64_t>::max() times
+ * @param num_outside the number of positions of the pattern outside the anchor
+ * @param num_parts the number of parts of the scheme
+ */
+inline bool apm_runs_anchored_search(uint64_t anchor_occ, std::vector<uint64_t> first_occ, uint64_t num_outside, uint64_t num_parts)
+{
+    const auto median = first_occ.begin() + first_occ.size() / 2;
+    std::nth_element(first_occ.begin(), median, first_occ.end());
+    const bool short_parts = num_outside < apm_short_part_length * num_parts;
+    return short_parts ? div_ceil(anchor_occ, apm_anchor_factor) <= *median : apm_anchor_factor * anchor_occ <= *median;
+}
+
 /**
  * @brief the partition of a pattern and the search scheme of a query with an error model
  *
  * If the pattern has an anchor, i.e., a range of positions without possible errors and without free symbols (see
- * apm_costs_t::anchor), and the anchor occurs at most as often as the first part of each search of the scheme, the
- * anchored search is run: a single search that starts with the anchor, extends it to the end of the pattern and then to
- * its start, with lower bounds 0 and the upper bounds lowered as below. Otherwise, the searches of the given scheme are
- * run with lowered upper bounds: the upper bound of each step is lowered to the largest number of errors that a valid
- * alignment can have in the parts searched until then (see apm_costs_t::max_errors), and a search with a lower bound
- * above its upper bound is dropped. For the edit distance, all lower bounds are 0 if an upper bound is lowered or if the
- * costs are computed in the search (see apm_costs_t::bounds_costs). With apm_params_t::lower_upper_bounds = false, the
- * upper bounds are not lowered; with apm_params_t::anchored_search = false, the anchored search is not run.
+ * apm_costs_t::anchor), and the anchor occurs rarely enough (see apm_runs_anchored_search), the anchored search is run: a
+ * single search that starts with the anchor and extends it first on the side with more positions up to the end of the
+ * pattern, then on the other side, with lower bounds 0 and the upper bounds lowered as below.
+ * Otherwise, the searches of the given scheme are run with lowered upper bounds: the upper bound of each step is lowered
+ * to the largest number of errors that a valid alignment can have in the parts searched until then (see
+ * apm_costs_t::max_errors), and a search with a lower bound above its upper bound is dropped. For the edit distance, all
+ * lower bounds are 0 if an upper bound is lowered or if the costs are computed in the search (see
+ * apm_costs_t::bounds_costs). With apm_params_t::lower_upper_bounds = false, the upper bounds are not lowered; with
+ * apm_params_t::anchored_search = false, the anchored search is not run.
  *
  * @tparam idx_t the bidirectional index type
  * @tparam query_support COUNT or LOCATE
@@ -743,15 +1005,13 @@ public:
         auto [a_beg, a_end] = costs.anchor();
 
         if (a_beg < a_end && params.anchored_search) {
-            // the smallest number of occurrences of the first part of a search (a part without a context counts as
-            // occurring more often than any string)
-            uint64_t min_first_occ = std::numeric_limits<uint64_t>::max();
-            for (const search_t& S : scheme.S) min_first_occ = std::min(min_first_occ, _partition.num_occ(S[0].part));
+            std::vector<uint64_t> first_occ; // the numbers of occurrences of the first parts of the searches
+            for (const search_t& S : scheme.S) first_occ.emplace_back(_partition.num_occ(S[0].part));
 
-            /* the anchored search: the anchor, then the parts to its right, then the parts to its left, with the bounds of
-               the parts of _partition outside the anchor */
-
-            if (_partition.num_occ_of(P, a_beg, a_end) <= min_first_occ) {
+            /* the anchored search: the anchor, then the parts on the side of the anchor with more positions, then the parts
+               on the other side, with the bounds of the parts of _partition outside the anchor; the steps on a side with few
+               positions filter little, since they allow all errors */
+            if (apm_runs_anchored_search(_partition.num_occ_of(P, a_beg, a_end), std::move(first_occ), m - (a_end - a_beg), p)) {
                 std::vector<uint64_t> bounds { 0, a_beg, a_end, m };
                 for (uint64_t b : _partition.bounds()) if (b < a_beg || b > a_end) bounds.emplace_back(b);
                 std::sort(bounds.begin(), bounds.end());
@@ -769,8 +1029,17 @@ public:
                     search.emplace_back(search_step_t{.part = uint16_t(part), .k_min = 0, .k_max = uint16_t(k_max)});
                 };
 
-                for (uint64_t part = anchor_part; part < parts.size(); part++) add_step(part);
-                for (uint64_t part = anchor_part; part-- > 0;) add_step(part);
+                auto add_right = [&] { for (uint64_t part = anchor_part + 1; part < parts.size(); part++) add_step(part); };
+                auto add_left = [&] { for (uint64_t part = anchor_part; part-- > 0;) add_step(part); };
+                add_step(anchor_part);
+
+                if (m - a_end >= a_beg) {
+                    add_right();
+                    add_left();
+                } else {
+                    add_left();
+                    add_right();
+                }
 
                 _scheme.k = scheme.k;
                 _scheme.p = parts.size();

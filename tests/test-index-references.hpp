@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <set>
 #include <span>
@@ -439,7 +440,7 @@ inline std::vector<std::vector<uint64_t>> reference_model_costs(const apm_text_t
 
     // an alignment state: the last operation (see last_operation_t) and the values of the counters
     using key_t = std::pair<uint64_t, std::vector<uint64_t>>;
-    // the cheapest cost of each alignment state of a DP cell
+    // the cheapest cost of each alignment state of a DP cell that no other state of the cell dominates
     using cell_t = std::vector<std::pair<key_t, uint64_t>>;
 
     for (uint64_t s = 0; s < n; s++) {
@@ -449,16 +450,19 @@ inline std::vector<std::vector<uint64_t>> reference_model_costs(const apm_text_t
         std::vector<cell_t> cells((m + 1) * (len_max + 1));
         auto cell = [&](uint64_t i, uint64_t j) -> cell_t& { return cells[i * (len_max + 1) + j]; };
 
-        // stores the cost of an alignment state in the cell c, if it is cheaper than the stored one
-        auto relax = [&](cell_t& c, uint64_t state, const model_alignment_t& alignment) {
-            for (auto& [key, val] : c) {
-                if (key.first == state && key.second == alignment.counts) {
-                    val = std::min(val, alignment.cost);
-                    return;
-                }
-            }
+        /* returns whether the states a and b of a cell have the same last operation and a has at most the cost and the
+           counter values of b; then every valid continuation of b is one of a with at most the same cost */
+        auto dominates = [](const cell_t::value_type& a, const cell_t::value_type& b) {
+            return a.first.first == b.first.first && a.second <= b.second
+                && std::ranges::equal(a.first.second, b.first.second, std::less_equal<uint64_t>());
+        };
 
-            c.emplace_back(key_t { state, alignment.counts }, alignment.cost);
+        // stores an alignment state in the cell c unless a state of c dominates it, and removes the states it dominates
+        auto relax = [&](cell_t& c, uint64_t state, const model_alignment_t& alignment) {
+            const cell_t::value_type added(key_t { state, alignment.counts }, alignment.cost);
+            if (std::any_of(c.begin(), c.end(), [&](const auto& stored) { return dominates(stored, added); })) return;
+            std::erase_if(c, [&](const auto& stored) { return dominates(added, stored); });
+            c.push_back(added);
         };
 
         relax(cell(0, 0), _last_match, model_alignment_t { 0, std::vector<uint64_t>(costs.counters.size(), 0) });
@@ -509,6 +513,67 @@ inline std::vector<std::vector<uint64_t>> reference_model_costs(const apm_text_t
 
     return result;
 }
+
+/**
+ * @brief a score compiled naively for a pattern P (see apm_score_t): the reference of apm_costs_t::score_reaches
+ */
+struct naive_score_t {
+    apm_score_t score;
+    // [0..m-1][0..255] factors[i][c] = the factor of aligning P[i] to the text symbol c (0 if there is none)
+    std::vector<std::array<double, num_byte_values>> factors;
+    uint64_t span = 0; // the distance between the first and the last position of P with a factor
+
+    /**
+     * @param score the score, with its threshold and its scale (see set_apm_min_score)
+     * @param P the pattern as it is searched
+     * @param text the text, whose symbols the factors apply to
+     * @param reverse_strand whether P is the reverse complement of the read
+     */
+    naive_score_t(const apm_score_t& score, std::span<const uint8_t> P, std::span<const uint8_t> text, bool reverse_strand)
+        : score(score), factors(P.size())
+    {
+        const std::vector<uint8_t> symbols = distinct_symbols(text);
+        uint64_t first = P.size(), last = 0;
+
+        for (const apm_score_factor_t& f : score.factors) {
+            if (f.pos >= P.size()) continue;
+            const uint64_t i = reverse_strand ? P.size() - 1 - f.pos : f.pos;
+            // a symbol of the read on the strand of P
+            auto mapped = [&](char c) { return uint8_t(reverse_strand ? reverse_complement(std::string(1, c))[0] : c); };
+            if (P[i] != mapped(f.from) || std::find(symbols.begin(), symbols.end(), mapped(f.to)) == symbols.end()) continue;
+            factors[i][mapped(f.to)] = f.factor;
+            first = std::min(first, i);
+            last = std::max(last, i);
+        }
+
+        if (first <= last) span = last - first;
+    }
+
+    /**
+     * @brief returns whether the score of aligning P to window without gaps reaches the threshold
+     * @param window the aligned text substring
+     * @param costs the symbols that P matches (see naive_model)
+     */
+    bool reaches(std::span<const uint8_t> window, const naive_model_costs& costs) const
+    {
+        std::vector<uint64_t> positions; // the positions of the substitutions
+        double product = 1;
+
+        for (uint64_t i = 0; i < window.size(); i++) {
+            if (costs.matches[i][window[i]]) continue;
+            product *= factors[i][window[i]];
+            positions.push_back(i);
+        }
+
+        if (score.kind == APM_SCORE_MIT && positions.size() >= 2) {
+            const double mean_distance = double(positions.back() - positions.front()) / double(positions.size() - 1);
+            if (span > 0) product /= (double(span) - mean_distance) / double(span) * 4 + 1;
+            product /= double(positions.size() * positions.size());
+        }
+
+        return product >= score.min_score;
+    }
+};
 
 /**
  * @brief returns the cost of the alignment of P to text[pos..pos+len-1] given by a CIGAR under an error model, or

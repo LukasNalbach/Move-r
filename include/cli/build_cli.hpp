@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -347,7 +348,11 @@ struct fasta_cli_t {
                 return;
             }
 
-            if (read_once && cli.mode == _pfp) {
+            // the parsing renames the symbols after it has read the file, so each of them must be at least min_symbol
+            const bool can_read_once = std::ranges::all_of(cli.fasta_alphabet, [](char c) {
+                return std::bit_cast<uint8_t>(c) >= pfp_rlbwt::min_symbol; });
+
+            if (read_once && can_read_once && cli.mode == _pfp) {
                 reads_once = true;
                 return;
             }
@@ -414,18 +419,24 @@ struct fasta_cli_t {
     }
 
     /**
-     * @brief returns the description of the FASTA input for the construction
+     * @brief returns the description of the FASTA input for the construction; scans a FASTA file that the mode pfp reads
+     *        once if the construction has another mode (see build_with_fallback)
      * @param direct whether the construction reads the FASTA file itself (else the result is empty)
+     * @param mode the construction mode
      */
-    fasta_input_t fasta_input(bool direct)
+    fasta_input_t fasta_input(bool direct, move_r_construction_mode mode)
     {
         if (!cli.fasta_mode || !direct) return fasta_input_t {};
 
         if (reads_once && !scanned) {
-            return fasta_input_t {
-                .separator = (uint8_t) fasta_separator_symbol,
-                .alphabet = cli.fasta_alphabet,
-                .read_once = &read_once_scan };
+            if (mode == _pfp) {
+                return fasta_input_t {
+                    .separator = (uint8_t) fasta_separator_symbol,
+                    .alphabet = cli.fasta_alphabet,
+                    .read_once = &read_once_scan };
+            }
+
+            scan_files();
         }
 
         return fasta_input_t {
