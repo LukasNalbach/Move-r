@@ -75,9 +75,9 @@ inline std::string move_r_support_option_name(move_r_support support)
  */
 inline bool parse_move_r_support(const std::string& name, move_r_support& support)
 {
-    for (move_r_support candidate : { _count, _locate_one, _locate_move, _locate_rlzsa }) {
-        if (name == move_r_support_option_name(candidate)) {
-            support = candidate;
+    for (const move_r_support_info& candidate : move_r_supports) {
+        if (candidate.move_r_option && name == move_r_support_option_name(candidate.support)) {
+            support = candidate.support;
             return true;
         }
     }

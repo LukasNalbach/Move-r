@@ -411,8 +411,7 @@ inline uint64_t move_r<support>::SA_run_start(uint64_t x) const requires(builds_
 }
 
 template <move_r_support support>
-inline uint64_t move_r<support>::SA_run_end(uint64_t x) const
-    requires(support != _count && support != _count_bi && support != _locate_rlzsa && support != _locate_one)
+inline uint64_t move_r<support>::SA_run_end(uint64_t x) const requires(has_SA_run_end)
 {
     if constexpr (support == _locate_move) {
         if (x == r_ - 1) [[unlikely]] {

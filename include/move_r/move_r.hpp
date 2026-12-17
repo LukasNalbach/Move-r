@@ -34,6 +34,7 @@
 
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <string_view>
 #include <data_structures/elias_fano_bit_vector.hpp>
 #include <data_structures/interleaved_bit_aligned_vectors.hpp>
@@ -93,19 +94,84 @@ enum move_r_support {
 static_assert(sizeof(move_r_support) == sizeof(uint32_t));
 
 /**
+ * @brief the properties of a locate-support type, from which move_r derives its data structures; each value of
+ *        move_r_support has one row in move_r_supports
+ */
+struct move_r_support_info {
+    move_r_support support;
+    std::string_view name; // the value of the option -s (with '-' instead of '_'), also used in measurement files
+    std::string_view file_suffix = ""; // the file-name suffix of an index (empty for the sub-indexes of a bidirectional index)
+    bool move_r_option = false; // can be chosen with the option -s of move-r build
+    bool bidirectional = false; // a sub-index of a bidirectional index (see move_rb)
+    bool locate = false; // supports locate
+    bool one_occurrence = false; // locate computes exactly one occurrence per pattern
+    bool locate_move = false; // stores move data structures for Phi/Phi_inv
+    bool mphi = false; // stores M_Phi and M_Phi_inv; M_Phi_inv stores the PLCP value at the start of each input interval as row 0
+    bool SA_rlz = false; // stores an rlz of the differential suffix array
+    bool only_SA_samples = false; // the suffix array samples are the only locate data structure stored
+    move_pos_encoding_t mlf_enc = CACHE_LINES; // the encoding of M_LF (see move_pos_encoding_t)
+};
+
+// the rows of all locate-support types (see move_r_support_info)
+inline constexpr move_r_support_info move_r_supports[] = {
+    { .support = _count, .name = "count", .file_suffix = "-count", .move_r_option = true, .mlf_enc = ELIAS_FANO },
+    { .support = _locate_one, .name = "locate_one", .file_suffix = "-locate-one", .move_r_option = true, .locate = true,
+        .one_occurrence = true, .mlf_enc = ELIAS_FANO },
+    { .support = _locate_move, .name = "locate_move", .file_suffix = "-locate", .move_r_option = true, .locate = true,
+        .locate_move = true, .mlf_enc = ELIAS_FANO },
+    { .support = _locate_rlzsa, .name = "locate_rlzsa", .file_suffix = "-rlzsa", .move_r_option = true, .locate = true,
+        .SA_rlz = true, .mlf_enc = ELIAS_FANO },
+
+    // sub-indexes of a bidirectional index
+    { .support = _count_bi, .name = "count_bi", .bidirectional = true },
+    { .support = _locate_move_bi, .name = "locate_move_bi", .bidirectional = true, .locate = true, .locate_move = true,
+        .mphi = true },
+    { .support = _locate_rlzsa_bi, .name = "locate_rlzsa_bi", .bidirectional = true, .locate = true, .SA_rlz = true },
+    { .support = _locate_one_bi, .name = "locate_one_bi", .bidirectional = true, .locate = true, .one_occurrence = true,
+        .only_SA_samples = true }
+};
+
+// returns whether each locate-support type has at most one row in move_r_supports and the properties of each row agree
+consteval bool move_r_supports_consistent()
+{
+    for (uint64_t i = 0; i < std::size(move_r_supports); i++) {
+        const move_r_support_info& s = move_r_supports[i];
+
+        for (uint64_t j = 0; j < i; j++) {
+            if (move_r_supports[j].support == s.support) return false;
+        }
+
+        if ((s.one_occurrence || s.locate_move || s.SA_rlz || s.only_SA_samples) && !s.locate) return false;
+        if (s.mphi && !s.locate_move) return false;
+        if ((s.mphi || s.only_SA_samples) && !s.bidirectional) return false;
+    }
+
+    return true;
+}
+
+static_assert(move_r_supports_consistent());
+
+/**
+ * @brief returns the row of a locate-support type in move_r_supports; a call evaluated at compile time for a type
+ *        without a row does not compile
+ * @param support a locate-support type
+ * @return its row
+ */
+constexpr const move_r_support_info& move_r_support_info_of(move_r_support support)
+{
+    for (const move_r_support_info& info : move_r_supports) {
+        if (info.support == support) return info;
+    }
+
+    throw std::invalid_argument("a locate-support type without a row in move_r_supports");
+}
+
+/**
  * @brief returns the name of a locate-support type (used as the value of the option -s and in measurement files)
  * @param support a locate-support type
  * @return the name
  */
-inline std::string_view move_r_support_name(move_r_support support)
-{
-    switch (support) {
-        case _count:        return "count";
-        case _locate_one:   return "locate_one";
-        case _locate_rlzsa: return "locate_rlzsa";
-        default:            return "locate_move";
-    }
-}
+inline std::string_view move_r_support_name(move_r_support support) { return move_r_support_info_of(support).name; }
 
 /**
  * @brief returns the file-name suffix associated with a locate-support type
@@ -113,15 +179,7 @@ inline std::string_view move_r_support_name(move_r_support support)
  * @return the file-name suffix (empty for the sub-indexes of a bidirectional index)
  */
 inline std::string_view move_r_support_file_suffix(move_r_support support)
-{
-    switch (support) {
-        case _count:        return "-count";
-        case _locate_one:   return "-locate-one";
-        case _locate_move:  return "-locate";
-        case _locate_rlzsa: return "-rlzsa";
-        default:            return "";
-    }
-}
+{ return move_r_support_info_of(support).file_suffix; }
 
 /**
  * @brief returns the name of the file a move-r index is stored in: <base>.move-r-<support>
@@ -349,16 +407,19 @@ class move_r {
 public:
     // ############################# TYPES, CONSTANTS AND PARAMETERS #############################
 
+    // the properties of the support (see move_r_supports)
+    static constexpr const move_r_support_info& support_info = move_r_support_info_of(support);
+
     // true <=> M_Phi and M_Phi_inv are stored; M_Phi_inv stores the PLCP value at the start of each input interval
     // as row 0
-    static constexpr bool has_mphi = support == _locate_move_bi;
+    static constexpr bool has_mphi = support_info.mphi;
 
     // true <=> the suffix array samples are the only locate data structure the index stores (see _locate_one_bi)
-    static constexpr bool stores_only_SA_samples = support == _locate_one_bi;
+    static constexpr bool stores_only_SA_samples = support_info.only_SA_samples;
 
-    /* encoding of M_LF (see move_pos_encoding_t): ELIAS_FANO for _count to _locate_rlzsa, else CACHE_LINES; with
-       ELIAS_FANO, the backward search moves (interval, offset)-pairs (see move_data_structure::move_offset) */
-    static constexpr move_pos_encoding_t mlf_enc = support <= _locate_rlzsa ? ELIAS_FANO : CACHE_LINES;
+    /* encoding of M_LF (see move_pos_encoding_t); with ELIAS_FANO, the backward search moves (interval, offset)-pairs
+       (see move_data_structure::move_offset) */
+    static constexpr move_pos_encoding_t mlf_enc = support_info.mlf_enc;
     // type of M_LF; it stores L' (the BWT run heads) as row 0
     using mlf_t = move_data_structure<mlf_enc, UNI>;
     // type of M_Phi and M_Phi_inv: the ELIAS_FANO encoding (see move_pos_encoding_t)
@@ -368,29 +429,30 @@ public:
     static constexpr uint8_t mphi_inv_num_rows = has_mphi ? 1 : 0;
 
     // true <=> the index is a sub-index of a bidirectional index (see move_rb)
-    static constexpr bool is_bidirectional = support >= _count_bi;
+    static constexpr bool is_bidirectional = support_info.bidirectional;
 
     // true <=> all extensions of a pattern can be enumerated at once (see move_rb's prepare_extend_all);
     // PSB_L' is then built
     static constexpr bool enumerates_extensions = is_bidirectional;
 
     // true <=> the index supports locate
-    static constexpr bool supports_locate = support != _count && support != _count_bi;
+    static constexpr bool supports_locate = support_info.locate;
 
     // true <=> the suffix array samples at the BWT run boundaries are built (see _SA_run)
     static constexpr bool builds_SA_samples = supports_locate;
     // true <=> the index supports locating multiple occurrences
-    static constexpr bool supports_multiple_locate =
-        supports_locate && support != _locate_one && !stores_only_SA_samples;
+    static constexpr bool supports_multiple_locate = supports_locate && !support_info.one_occurrence;
     // true <=> the index has an rlz of the differential suffix array
-    static constexpr bool has_SA_rlz = support == _locate_rlzsa || support == _locate_rlzsa_bi;
+    static constexpr bool has_SA_rlz = support_info.SA_rlz;
     // true <=> the index supports random access to the suffix array (see SA)
     static constexpr bool has_SA_access = has_SA_rlz;
 
     // true <=> the suffix array is also sampled at the ends of the BWT runs (see move_r_params::sample_run_ends)
     static constexpr bool has_run_end_samples = is_bidirectional && builds_SA_samples;
     // true <=> the index contains move data structures for Phi/Phi_inv
-    static constexpr bool has_locate_move = support == _locate_move || has_mphi;
+    static constexpr bool has_locate_move = support_info.locate_move;
+    // true <=> SA_run_end is supported: from the samples at the ends of the BWT runs, or with _locate_move from SA_Phi_inv
+    static constexpr bool has_SA_run_end = has_run_end_samples || support == _locate_move;
 
     /**
      * @brief the state of a backward search for a pattern P (see backward_search_step): the suffix array interval
@@ -821,8 +883,7 @@ public:
      * @param x [0..r'-1] an input interval of M_LF that ends a BWT run
      * @return SA[M_LF.p[x + 1] - 1]
      */
-    inline uint64_t SA_run_end(uint64_t x) const
-        requires(support != _count && support != _count_bi && support != _locate_rlzsa && support != _locate_one);
+    inline uint64_t SA_run_end(uint64_t x) const requires(has_SA_run_end);
 
     /**
      * @brief returns L'[x]
