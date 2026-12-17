@@ -76,6 +76,17 @@ inline constexpr std::string_view default_scheme_name = "default";
 inline const std::string edit_distance_needs_byte_alphabet = "has more distinct bytes than internal symbols of one "
     "byte; only the Hamming distance without an error model is supported";
 
+/** @brief the options of CRISPR off-target search, a short form of the options of the error model (see
+ *         apply_crispr_options) */
+struct crispr_options_t {
+    bool given = false; // true <=> -crispr was given
+    uint64_t max_mismatches = 0; // -crispr: the maximum number of substitutions
+    uint64_t max_bulges = 0; // -crispr: the maximum numbers of insertions and of deletions
+    std::string pam = "NGG"; // -pam: the PAM, in IUPAC codes
+    bool pam_given = false; // true <=> -pam or -pam-first was given
+    bool pam_first = false; // -pam-first: the PAM precedes the guide (else it follows it)
+};
+
 /** @brief the options of the approximate queries of count and locate */
 struct apm_query_cli_t {
     bool locate = true; // the mode locate (else count)
@@ -84,12 +95,16 @@ struct apm_query_cli_t {
     bool max_errors_given = false; // true <=> -k was given (-score derives it from -min-score)
     double min_score = 0; // -min-score
     distance_metric_t metric = HAMMING_DISTANCE; // -d
+    bool metric_given = false; // true <=> -d was given
     std::string scheme_name = std::string(default_scheme_name); // -scheme: the name of a built-in scheme or a file
     bool bestmap = false; // -bestmap: the number of errors is increased from 0 up to -k until an occurrence is found
     uint64_t bestmap_strata = 0; // -x: with -bestmap, the number of further error counts that are reported
     apm_model_t apm_model; // -cost, -max, -exact, -class, -score, -min-score, -iupac, -qual, -tau
     // -models: the rules (-cost, -max, -exact, -class) of each pattern by its name, applied after those of apm_model
     std::unordered_map<std::string, apm_model_t> pattern_models;
+    crispr_options_t crispr; // -crispr, -pam, -pam-first
+    std::string pattern_prefix; // the symbols added before each pattern (the PAM with -crispr and -pam-first)
+    std::string pattern_suffix; // the symbols added after each pattern (the PAM with -crispr)
     std::string path_hist_file; // -hist
     std::string path_sam_file; // -sam
     std::string path_paf_file; // -paf
@@ -149,6 +164,13 @@ inline void print_apm_search_options(help_printer& h, bool locate);
  * @param locate true <=> the help of locate
  */
 inline void print_apm_model_options(help_printer& h, bool locate);
+
+/**
+ * @brief prints the options -crispr, -pam and -pam-first as a group of the help
+ * @param h the help printer
+ * @param locate true <=> the help of locate
+ */
+inline void print_crispr_options(help_printer& h, bool locate);
 
 /**
  * @brief prints the options -sam, -paf, -bed, -seq, -best and -no-cigar (locate) or -hist (count)
@@ -227,6 +249,13 @@ inline std::string search_description(const apm_query_cli_t& apm)
         return "search scheme " + apm.scheme_name + ", score at least " + threshold.str() + " (Hamming distance)";
     }
 
+    if (apm.crispr.given) {
+        return "search scheme " + apm.scheme_name + ", PAM " + apm.crispr.pam + ", at most "
+            + format_number(apm.crispr.max_mismatches) + (apm.crispr.max_mismatches == 1 ? " mismatch" : " mismatches")
+            + (apm.crispr.max_bulges == 0 ? "" : ", " + format_number(apm.crispr.max_bulges) + " inserted and "
+            + format_number(apm.crispr.max_bulges) + " deleted symbols");
+    }
+
     return "search scheme " + apm.scheme_name + ", at most " + format_number(apm.max_errors)
         + (apm.max_errors == 1 ? " error" : " errors")
         + (apm.metric == HAMMING_DISTANCE ? " (Hamming distance)" : " (edit distance)");
@@ -237,6 +266,14 @@ inline uint64_t additional_memory(uint64_t baseline)
 {
     return is_malloc_count_linked ? malloc_count_peak() - baseline : 0;
 }
+
+/**
+ * @brief sets the options of the error model that -crispr stands for: the PAM is added to each pattern and matches
+ *        without errors, and the substitutions, the insertions and the deletions have separate upper bounds
+ * @param apm the options of the approximate queries
+ * @throws usage_error if -crispr is combined with an option that it sets
+ */
+inline void apply_crispr_options(apm_query_cli_t& apm);
 
 /**
  * @brief checks the options that only apply to the queries of a patterns file and builds the search schemes

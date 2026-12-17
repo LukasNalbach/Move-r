@@ -99,6 +99,7 @@ void print_help(std::ostream& out)
     h.group("what is computed");
     print_apm_search_options(h, locate);
     print_apm_model_options(h, locate);
+    print_crispr_options(h, locate);
     h.group("output");
     h.option("-o <file>", "a path", std::string("write one line \"<name>\\t<count>\" per pattern") +
         (locate ? ", followed by \"\\t<position>:<length>:<errors>\" per occurrence" : ""));

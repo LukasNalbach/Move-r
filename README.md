@@ -174,10 +174,20 @@ last three positions).
 | `-tau <cost>` | `auto` | substitutions of lower cost are not counted as errors by the search scheme |
 | `-rc <b>` | `on` | with `-sam`, `-paf`, `-bed` or `-strings`, also search the reverse complement of each pattern |
 
+For CRISPR off-target search, `-crispr <s>,<b>` is a short form of these options: the patterns are guides without the PAM, and
+an occurrence has at most `<s>` mismatches, `<b>` inserted and `<b>` deleted symbols.
+
+| Option | Default | Description |
+|---|---|---|
+| `-crispr <s>[,<b>]` | none, `<b>` = 0 | adds the PAM to each pattern and sets `-iupac`, `-exact` for the positions of the PAM and `-d edit -k <s + b> -max s=<s> -max i=<b> -max d=<b>` (without bulges `-k <s>`); `count` supports it without bulges |
+| `-pam <pam>` | `NGG` | the PAM, in IUPAC codes |
+| `-pam-first` | off | the PAM precedes the guide instead of following it |
+
 Examples:
 
 - CRISPR off-target sites of guides followed by `NGG`, with at most 3 mismatches, one inserted and one deleted symbol:
-  `move-rb locate -iupac -exact -3: -d edit -k 5 -max s=3 -max i=1 -max d=1 -bed sites.bed genome.fa.move-rb-locate guides.fa`
+  `move-rb locate -crispr 3,1 -bed sites.bed genome.fa.move-rb-locate guides.fa`
+- the same for guides preceded by `TTTV`: `move-rb locate -crispr 3,1 -pam TTTV -pam-first -bed sites.bed genome.fa.move-rb-locate guides.fa`
 - at most 2 mismatches in the 12 positions before the suffix and at most 4 in total:
   `move-rb locate -iupac -exact -3: -k 4 -max s=2@-15:-3 -bed sites.bed genome.fa.move-rb-locate guides.fa`
 - one gap of at most two symbols and at most 2 mismatches:

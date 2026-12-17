@@ -92,7 +92,9 @@ inline void print_apm_model_options(help_printer& h, bool locate)
     h.option("-models <file>", "a path", "a file with one line \"<name> <rules>\" per pattern: the rules (-cost, -max, "
         "-exact and -class with their values, separated by white space) apply to the pattern <name> after those of the "
         "command line");
-    h.option("-iupac", "", "an IUPAC code in a pattern matches each of its bases");
+    h.option("-iupac", "", "an IUPAC code in a pattern matches each of its bases and each IUPAC code of the text that "
+        "stands only for such bases (R matches A, G and R, and N matches every base and every code); otherwise, an IUPAC "
+        "code matches only itself");
     h.option("-qual", "", "FASTQ patterns: the cost of substituting a pattern symbol is its Phred quality Q from the "
         "quality line of the FASTQ record (the character Q + 33), unless a rule of -cost applies to it");
     h.option("-tau <cost>", "auto | integer >= 1 (default: auto)", "a substitution with a lower cost is not counted "
@@ -108,6 +110,22 @@ inline void print_apm_model_options(help_printer& h, bool locate)
         + (locate ? ". With -d edit, for every valid alignment, an occurrence with at most the same cost is reported "
         "whose start is at most 2e + 1 positions away from the start of the alignment, where e is the largest number "
         "of errors in a valid alignment." : "."));
+}
+
+inline void print_crispr_options(help_printer& h, bool locate)
+{
+    const crispr_options_t defaults;
+    h.group("CRISPR off-target search (a short form of the options of the error model)");
+    h.option("-crispr <s>" + std::string(locate ? "[,<b>]" : ""), "integers" + std::string(locate ? " (default of <b>: "
+        + std::to_string(defaults.max_bulges) + ")" : ""), std::string("the patterns are guides without the PAM; ")
+        + (locate ? "locate" : "count") + " the occurrences of each guide next to an occurrence of the PAM with at most "
+        "<s> mismatches" + (locate ? ", at most <b> symbols of the guide absent from the text (RNA bulges), at most <b> "
+        "symbols of the text absent from the guide (DNA bulges) and at most <s> + <b> errors in total" : "") + "\n"
+        "It adds the PAM to each pattern and sets -iupac, -exact <PAM> and " + (locate ? "-d edit -k <s + b> -max s=<s> "
+        "-max i=<b> -max d=<b>, or -k <s> if <b> = 0" : "-k <s>") + ". -cost, -max, -class and -models can restrict the "
+        "errors further; their positions refer to the pattern with the PAM.");
+    h.option("-pam <pam>", "IUPAC codes (default: " + defaults.pam + ")", "with -crispr: the PAM");
+    h.option("-pam-first", "", "with -crispr: the PAM precedes the guide instead of following it (e.g. -pam TTTV for Cas12a)");
 }
 
 inline void print_apm_output_options(help_printer& h, bool locate, const std::string& built_with)
@@ -187,6 +205,7 @@ inline bool read_apm_query_option(cli_arguments& args, const std::string& option
         if (metric == "hamming") apm.metric = HAMMING_DISTANCE;
         else if (metric == "edit") apm.metric = EDIT_DISTANCE;
         else throw usage_error("-d expects hamming or edit");
+        apm.metric_given = true;
     } else if (option == "-scheme") {
         apm.scheme_name = args.value(option);
     } else if (option == "-k") {
@@ -239,6 +258,26 @@ inline bool read_apm_query_option(cli_arguments& args, const std::string& option
         model.iupac = true;
     } else if (option == "-qual") {
         model.quality = true;
+    } else if (option == "-crispr") {
+        read_model_option([&](const std::string& value) {
+            const uint64_t comma = value.find(',');
+            apm.crispr.max_mismatches = parse_apm_value(value.substr(0, comma), "number of mismatches");
+            if (comma != std::string::npos)
+                apm.crispr.max_bulges = parse_apm_value(value.substr(comma + 1), "number of bulges");
+        });
+
+        apm.crispr.given = true;
+    } else if (option == "-pam") {
+        read_model_option([&](const std::string& value) {
+            if (value.empty() || value.find_first_not_of(iupac_symbols) != std::string::npos)
+                throw std::runtime_error("expected IUPAC codes (" + std::string(iupac_symbols) + ")");
+            apm.crispr.pam = value;
+        });
+
+        apm.crispr.pam_given = true;
+    } else if (option == "-pam-first") {
+        apm.crispr.pam_first = true;
+        apm.crispr.pam_given = true;
     } else {
         return false;
     }
@@ -334,8 +373,33 @@ inline apm_params_t query_params(const apm_query_cli_t& apm, const index_t& inde
     return params;
 }
 
+inline void apply_crispr_options(apm_query_cli_t& apm)
+{
+    const crispr_options_t& crispr = apm.crispr;
+    apm_model_t& model = apm.apm_model;
+
+    if (apm.max_errors_given || apm.metric_given || model.score.kind != APM_SCORE_NONE)
+        throw usage_error("-crispr sets -k and -d and cannot be combined with them or with -score");
+    if (!apm.locate && crispr.max_bulges != 0) throw usage_error("count -crispr does not support bulges (use locate)");
+
+    const std::string pam_range = crispr.pam_first ? ":" + std::to_string(crispr.pam.size())
+        : "-" + std::to_string(crispr.pam.size()) + ":";
+    (crispr.pam_first ? apm.pattern_prefix : apm.pattern_suffix) = crispr.pam;
+    model.iupac = true;
+    // rules given on the command line are applied after this one
+    model.costs.insert(model.costs.begin(), exact_rule(pam_range));
+    apm.max_errors = crispr.max_mismatches + crispr.max_bulges;
+    if (crispr.max_bulges == 0) return;
+    apm.metric = EDIT_DISTANCE;
+    model.counters.emplace_back(apm_counter_t{.ops = APM_SUB, .max = uint16_t(crispr.max_mismatches), .range = {}});
+    model.counters.emplace_back(apm_counter_t{.ops = APM_INS, .max = uint16_t(crispr.max_bulges), .range = {}});
+    model.counters.emplace_back(apm_counter_t{.ops = APM_DEL, .max = uint16_t(crispr.max_bulges), .range = {}});
+}
+
 inline void check_apm_query_options(apm_query_cli_t& apm)
 {
+    if (apm.crispr.given) apply_crispr_options(apm);
+    else if (apm.crispr.pam_given) throw usage_error("-pam and -pam-first need -crispr");
     apm_score_t& score = apm.apm_model.score;
 
     /* a score restricts the product of its factors: the cost bound is the cost of the threshold, and the MIT score
@@ -385,7 +449,7 @@ inline void run_apm_count_queries(const index_t& index, apm_query_cli_t& apm, co
     enum output_t : uint64_t { occurrences_out, hist_out }; // the order of processing.outputs
     pattern_processing_t processing { .threads = threads, .outputs = {
         run.output_file.is_open() ? &run.output_file : nullptr,
-        write_hist ? &apm.hist_file : nullptr } };
+        write_hist ? &apm.hist_file : nullptr }, .prefix = apm.pattern_prefix, .suffix = apm.pattern_suffix };
 
     const pattern_totals_t totals = process_patterns(patterns, processing,
         [&](const pattern_chunk& chunk, uint64_t thread) {
@@ -547,7 +611,7 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
         write_sam ? &apm.sam_file : nullptr,
         write_paf ? &apm.paf_file : nullptr,
         write_bed ? &apm.bed_file : nullptr,
-        write_strings ? &apm.strings_file : nullptr } };
+        write_strings ? &apm.strings_file : nullptr }, .prefix = apm.pattern_prefix, .suffix = apm.pattern_suffix };
 
     const pattern_totals_t totals = process_patterns(patterns, processing,
         [&](const pattern_chunk& chunk, uint64_t thread) {

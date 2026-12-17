@@ -76,6 +76,8 @@ struct pattern_processing_t {
     uint64_t threads = 1; // the number of threads
     bool reverse_complements = false; // true <=> each pattern is followed by its reverse complement (named <name>_rc)
     std::vector<std::ostream*> outputs; // the output streams (nullptr: not written); each pattern has one buffer per stream
+    std::string prefix; // the symbols added before each pattern
+    std::string suffix; // the symbols added after each pattern
     bool log = true; // true <=> the search is logged as a phase with its progress (see process_patterns)
     uint64_t chunk_symbols = uint64_t{1} << 20; // the number of symbols from which on a chunk is cut
     // the number of symbols from which on a block after the first is cut (with few threads, its chunks are longer than
@@ -189,6 +191,13 @@ inline void read_pattern_block(pattern_reader& reader, const pattern_processing_
         if (block.patterns.size() < block.size + 2) block.patterns.resize(block.size + 2);
         pattern_reader::pattern_t& p = block.patterns[block.size];
         if (!reader.next(p)) break;
+
+        // the added symbols have no qualities
+        if (!options.prefix.empty() || !options.suffix.empty()) {
+            p.seq = options.prefix + p.seq + options.suffix;
+            p.quality.clear();
+        }
+
         block.size++;
         block.symbols += p.seq.size();
 
