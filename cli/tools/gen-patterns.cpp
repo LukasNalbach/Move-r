@@ -62,7 +62,7 @@ struct gen_patterns_cli_t {
     std::string forbidden; // <forbidden>: the bytes no pattern contains
     uint64_t seed = 0; // -seed: the seed of the random number generator (0: a random seed)
     bool fasta = false; // -fasta: whether the patterns are drawn from the text of a FASTA file
-    std::string fasta_alphabet = std::string(fasta_default_alphabet); // -A
+    std::string fasta_alphabet = "ACGT"; // -A
 };
 
 /**
@@ -85,7 +85,7 @@ void print_help(std::ostream& out)
     h.option("-fasta <mode>", "on | off (default: off)", "on: the patterns are drawn from the text that the build "
         "modes index in their FASTA mode (the header lines removed, each run of symbols outside the alphabet of -A "
         "replaced by one separator symbol) and contain no separator symbol");
-    h.option_fasta_alphabet();
+    h.option_fasta_alphabet(defaults.fasta_alphabet);
     h.group("what is computed");
     h.option("-seed <seed>", "integer in [0, " + std::to_string(std::numeric_limits<uint32_t>::max()) + "] (default: "
         + std::to_string(defaults.seed) + ")", "the seed of the random number generator (0: a random seed)");

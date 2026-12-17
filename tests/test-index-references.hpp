@@ -37,6 +37,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <random>
 #include <set>
 #include <span>
@@ -260,9 +261,15 @@ struct naive_model_costs {
     std::vector<counter_t> counters; // the counters with a bound of at least 1
 };
 
+// the symbols of a text that each IUPAC code in a pattern matches with -iupac
+inline const std::map<uint8_t, std::string> iupac_code_symbols {
+    {'R', "AGR"}, {'Y', "CTY"}, {'S', "CGS"}, {'W', "ATW"}, {'K', "GTK"}, {'M', "ACM"}, {'B', "CGTSYKB"}, {'D', "AGTRWKD"},
+    {'H', "ACTMWYH"}, {'V', "ACGMRSV"}, {'N', "ACGTRYSWKMBDHVN"}
+};
+
 /**
- * @brief compiles an error model naively for a pattern: by default, a symbol matches itself (and its bases with
- *        -iupac), a substitution costs 1 (with -qual the Phred quality of its position), an insertion and a deletion
+ * @brief compiles an error model naively for a pattern: by default, a symbol matches itself (with -iupac also the symbols
+ *        of iupac_code_symbols), a substitution costs 1 (with -qual the Phred quality of its position), an insertion and a deletion
  *        cost 1 and opening a gap costs 0; then the classes add matches, the cost rules set costs in their order, a
  *        counter with bound 0 forbids its operations, a match costs 0, there is no deletion at the ends of P and, with
  *        the Hamming distance, no insertion and no deletion; on the reverse strand, the ranges are mirrored, the symbol
@@ -302,7 +309,7 @@ inline naive_model_costs naive_model(const random_model_t& model, std::span<cons
 
     for (uint64_t i = 0; i < m; i++) {
         costs.matches[i][P[i]] = true;
-        if (model.iupac) for (char base : iupac_bases(P[i])) costs.matches[i][uint8_t(base)] = true;
+        if (model.iupac && iupac_code_symbols.contains(P[i])) for (char c : iupac_code_symbols.at(P[i])) costs.matches[i][uint8_t(c)] = true;
         const uint8_t q = model.quality ? uint8_t(quality[reverse_strand ? m - 1 - i : i]) : 0;
         costs.sub[i].fill(!model.quality ? 1 : (q > '!' ? q - '!' : 0));
     }

@@ -299,7 +299,7 @@ struct apm_model_t {
     std::vector<apm_counter_t> counters; // at most apm_max_counters_with_bound(the largest bound)
     std::vector<apm_class_t> classes;
     apm_score_t score; // applied before the cost rules, so that they override it
-    bool iupac = false;   // an IUPAC code in P matches each of its bases (A, C, G, T)
+    bool iupac = false;   // an IUPAC code in P matches each of its bases and each code that stands only for such bases (see iupac_matches)
     // the cost of substituting P[i] is the Phred quality score of P[i] (before the cost rules are applied)
     bool quality = false;
     /* the smallest cost of a substitution that the search counts as an error (see apm_costs_t::tau); 0: chosen for

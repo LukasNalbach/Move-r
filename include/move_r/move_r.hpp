@@ -51,6 +51,7 @@
 #include <misc/value_writer.hpp>
 #include <misc/search.hpp>
 #include <data_structures/fasta_sequence_data.hpp>
+#include <fasta/alphabet.hpp>
 #include <pfp_rlbwt/fasta.hpp>
 #include <move_r/construction/input_view.hpp>
 #include <move_r/construction/text_ops.hpp>
@@ -205,7 +206,7 @@ struct fasta_input_t {
     // which then stores the sequences, see pfp_cache_fasta_section)
     const uint64_t* byte_freqs = nullptr;
     uint8_t separator = uint8_t(fasta_separator_symbol); // the separator symbol (if transform is nullptr)
-    std::string alphabet = "ACGT"; // the symbols that are kept (if transform is nullptr)
+    std::string alphabet = std::string(fasta_default_alphabet); // the symbols that are kept (if transform is nullptr)
     // the transformation of the FASTA file into the text; nullptr <=> the one of alphabet and separator
     const pfp_rlbwt::fasta_transform* transform = nullptr;
     // sampled positions in the text with their offsets in the file (see pfp_rlbwt::fasta_sample); if nullptr,

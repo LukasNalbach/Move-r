@@ -43,7 +43,7 @@ namespace {
 
 /** @brief the options of fasta-to-text */
 struct fasta_to_text_cli_t {
-    std::string alphabet = "ACGT"; // -A: the symbols that are kept as they are
+    std::string alphabet = std::string(fasta_default_alphabet); // -A: the symbols that are kept as they are
     std::string path_fasta_file; // <fasta_file>
     std::string path_output_file; // -o (default: <fasta_file>.txt)
 };

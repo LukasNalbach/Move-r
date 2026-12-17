@@ -110,7 +110,10 @@ which is copied next to them. Blocks of at least 4 MiB are allocated in large pa
 `move-r` and `move-rb` have one mode per operation: `<tool>` lists the modes, `<tool> <mode> -h` prints the options of
 a mode. A build mode writes the index to `<input_file>.<tool>[-<support>]` (another base name can be given with
 `-o`); with `-fasta on` (or `auto`, the default, for files that start like FASTA files), the input is read as FASTA
-(one or more files). Patterns are read in the Pizza&Chili format, as FASTA, FASTQ or one per line, or from stdin. The
+(one or more files): each header line is replaced by a separator symbol, which no pattern matches, and the symbols of
+the sequences are kept after upper-casing, also `N` and the other IUPAC codes. With `-A <alphabet>`, each run of
+symbols outside the alphabet is replaced by one separator symbol, so the positions in a sequence no longer are those
+in the file. Patterns are read in the Pizza&Chili format, as FASTA, FASTQ or one per line, or from stdin. The
 query modes run on all available threads (another number can be given with `-p`); with `-m <file> <name>`,
 `RESULT key=value ...` lines are appended to a file.
 The construction writes its temporary files next to the input file, or if its path contains no directory, into the
@@ -165,7 +168,7 @@ last three positions).
 | `-class <from>,<to>[@<range>]` | none | a pattern symbol in `<from>` also matches the text symbols in `<to>`, but not vice versa |
 | `-score <score>` | none | `cfd`, `mit` or a file with one line `<position> <pattern symbol> <text symbol> <factor>` per substitution: a score in [0, 1] that multiplies one factor per substitution; a substitution that no factor applies to is not allowed |
 | `-min-score <score>` | none | with `-score`, report the occurrences whose score is at least this; it also sets `-k`, the cost of the threshold, so `-k` must not be given |
-| `-iupac` | off | an IUPAC code in a pattern matches each of its bases |
+| `-iupac` | off | an IUPAC code in a pattern matches each of its bases and each IUPAC code of the text that stands only for such bases (`R` matches `A`, `G` and `R`, `N` matches every base and every code); otherwise, an IUPAC code matches only itself |
 | `-qual` | off | for FASTQ patterns, the cost of substituting a pattern symbol is its Phred quality |
 | `-models <file>` | none | one line `<name> <rules>` per pattern, with further rules for this pattern |
 | `-tau <cost>` | `auto` | substitutions of lower cost are not counted as errors by the search scheme |

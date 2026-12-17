@@ -382,8 +382,8 @@ void apm_costs_t::compile(const apm_model_t& model, const pat_t& P, std::string_
         if (_rank[sym(i)] < _num_ranks) _matches[i * _num_ranks + _rank[sym(i)]] = 1;
 
         if (model.iupac) {
-            for (char base : iupac_bases(sym(i))) {
-                if (_rank[uint8_t(base)] < _num_ranks) _matches[i * _num_ranks + _rank[uint8_t(base)]] = 1;
+            for (char c : iupac_symbols) {
+                if (iupac_matches(sym(i), uint8_t(c)) && _rank[uint8_t(c)] < _num_ranks) _matches[i * _num_ranks + _rank[uint8_t(c)]] = 1;
             }
         }
 

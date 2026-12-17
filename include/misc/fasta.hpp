@@ -47,6 +47,7 @@
 #include <sdsl/int_vector_buffer.hpp>
 
 #include <data_structures/fasta_sequence_data.hpp>
+#include <fasta/alphabet.hpp>
 #include <misc/files.hpp>
 #include <misc/log.hpp>
 #include <misc/memory.hpp>
@@ -87,6 +88,22 @@ inline std::string_view iupac_bases(uint8_t c)
         case 'N': return "ACGT";
         default:  return {};
     }
+}
+
+// the symbols that an IUPAC code in a pattern can match: the bases and the IUPAC codes (see iupac_matches)
+inline constexpr std::string_view iupac_symbols = "ACGTRYSWKMBDHVN";
+
+/**
+ * @brief returns whether an IUPAC code of a pattern matches a symbol of the text: a base that the code stands for, or an
+ *        IUPAC code that stands only for such bases
+ * @param code the symbol of the pattern (false if it is no IUPAC code)
+ * @param c the symbol of the text
+ */
+inline bool iupac_matches(uint8_t code, uint8_t c)
+{
+    const std::string_view bases = iupac_bases(code), bases_of_c = iupac_bases(c);
+    auto contains = [&](char base) { return bases.find(base) != std::string_view::npos; };
+    return bases_of_c.empty() ? contains(char(c)) : std::ranges::all_of(bases_of_c, contains);
 }
 
 /**
@@ -248,7 +265,7 @@ inline void read_fasta_text(const std::string& path, const pfp_rlbwt::fasta_tran
  * @return the result of the scan (see fasta_scan_t); the samples are only computed for a single file
  */
 inline fasta_scan_t scan_fasta(const std::vector<std::string>& in_paths,
-    const std::string& alphabet = "ACGT", char separator = fasta_separator_symbol,
+    const std::string& alphabet = std::string(fasta_default_alphabet), char separator = fasta_separator_symbol,
     bool to_upper = true, uint64_t num_threads = omp_get_max_threads(), phase_progress* progress = nullptr)
 {
     const pfp_rlbwt::fasta_transform transform(alphabet, (uint8_t) separator, to_upper);
@@ -311,7 +328,7 @@ inline uint64_t read_fasta_into(const std::vector<std::string>& in_paths, uint8_
  * @return the number of symbols written
  */
 inline uint64_t read_fasta_into(const std::vector<std::string>& in_paths, uint8_t* dst,
-    const std::string& alphabet = "ACGT", char separator = fasta_separator_symbol,
+    const std::string& alphabet = std::string(fasta_default_alphabet), char separator = fasta_separator_symbol,
     bool to_upper = true, uint64_t num_threads = omp_get_max_threads())
 {
     return read_fasta_into(in_paths, dst, pfp_rlbwt::fasta_transform(alphabet, (uint8_t) separator, to_upper), num_threads);
@@ -331,7 +348,7 @@ inline uint64_t read_fasta_into(const std::vector<std::string>& in_paths, uint8_
  * @return the names and the start positions of the sequences
  */
 inline fasta_sequence_data process_fasta(const std::vector<std::string>& in_paths,
-    const std::string& out_path, const std::string& alphabet = "ACGT",
+    const std::string& out_path, const std::string& alphabet = std::string(fasta_default_alphabet),
     char separator = fasta_separator_symbol, bool to_upper = true, uint64_t num_threads = omp_get_max_threads())
 {
     if (alphabet.find(separator) != std::string::npos)
@@ -375,7 +392,7 @@ inline fasta_sequence_data process_fasta(const std::vector<std::string>& in_path
 
 // writes the text that a FASTA file describes to a file and returns its sequences (see process_fasta)
 inline fasta_sequence_data process_fasta(const std::string& in_path, const std::string& out_path,
-    const std::string& alphabet = "ACGT", char separator = fasta_separator_symbol, bool to_upper = true,
+    const std::string& alphabet = std::string(fasta_default_alphabet), char separator = fasta_separator_symbol, bool to_upper = true,
     uint64_t num_threads = omp_get_max_threads())
 {
     return process_fasta(std::vector<std::string>{in_path}, out_path, alphabet, separator, to_upper, num_threads);

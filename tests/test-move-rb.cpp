@@ -69,7 +69,8 @@ TEST(test_move_rb, documents)
 
 /* the index that move-rb build builds of a random FASTA file (see random_fasta_file, fasta_cli_t) with a random
    construction mode stores the text of the file (see reference_fasta_text); the construction with the prefix-free
-   parsing fails with probability 1/2, then the index is built with the mode sa-space (see build_with_fallback) */
+   parsing fails with probability 1/2, then the index is built with the mode sa-space (see build_with_fallback); serial,
+   since the build logs its steps */
 TEST(test_move_rb, fasta)
 {
     run_fuzz("move-rb", { { "fasta", [](uint64_t) {
@@ -107,7 +108,7 @@ TEST(test_move_rb, fasta)
         }
 
         for (const char* suffix : { "", ".bwt-runs", ".bwt-runs-rev" }) std::filesystem::remove(path + suffix);
-    }, true } }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
+    } } }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 
 /* approximate pattern matching with the Hamming and the edit distance (see verify_apm_query), with random error models
