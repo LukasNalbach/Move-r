@@ -69,6 +69,7 @@ MOVE_R_CLASSES(MOVE_R_DEFINE_MEMBERS)
 #include <move_r/construction/instantiations.hpp>
 #include <move_r/construction/move_lf.tpp>
 #include <move_r/construction/move_phi.tpp>
+#include <move_r/construction/lcp_minima.tpp>
 #include <move_r/construction/load_store.tpp>
 
 #define MOVE_R_DEFINE_MEMBERS(supp) MOVE_R_CONSTRUCTION_MOVE_MEMBERS(, supp)

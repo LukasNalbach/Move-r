@@ -141,6 +141,18 @@ move_r<support>::construction::construction(move_r<support>& index,
     idx.a = params.a;
     start_construction();
 
+    if (!is_bidirectional && params.documents != nullptr) {
+        // the multi-MUMs are found in parallel from the suffix array samples while the LCP minima are built
+        if (!params.multi_mums_file.empty() && !has_lcp_minima)
+            throw std::invalid_argument("move_r: the multi-MUMs of the documents are found only with LCP minima");
+
+        // the documents of a pattern are computed from its located occurrences
+        if (!supports_multiple_locate && params.multi_mums_file.empty()) {
+            throw std::invalid_argument("move_r: an index that does not locate all occurrences stores no documents "
+                "(it uses them only to find the multi-MUMs)");
+        }
+    }
+
     const std::string& input_file = params.input_file;
     n = move_r<support>::input_length(T, params);
 
@@ -188,6 +200,22 @@ move_r<support>::construction::construction(move_r<support>& index,
         if (!is_bidirectional && !file_input() && !delete_T) unmap_t();
     }
 
+    // the documents, if build_lcp_minima has not stored them (see build_move_r_documents)
+    if (params.documents != nullptr && !is_bidirectional && idx._docs.empty())
+        idx._docs = document_structures(*params.documents);
+
+    // the context table of an index of its own (see move_r::build_context_table)
+    if (!is_bidirectional && params.context_table_share > 0) {
+        log_phase_start("building the context table");
+        idx.build_context_table(params.context_table_share, p);
+        log_phase_end("time_build_context_table");
+
+        if (params.log && idx._ctx_len != 0) {
+            log_message("context table: " + format_count(idx.context_table_size(), "string") + " of length "
+                + std::to_string(idx._ctx_len));
+        }
+    }
+
     log_finished();
 
     if (params.peak_memory_usage != nullptr) {
@@ -233,7 +261,7 @@ void move_r<support>::construction::build_index()
     build_mlf();
     if (spill_rlbwt) load_rlbwt();
 
-    if (rlbwt_from_pfp && has_mphi) read_lcp_run_pfp();
+    if (rlbwt_from_pfp && needs_LCP_run) read_lcp_run_pfp();
 
     if constexpr (!builds_SA_samples) {
         build_SA_run_from_iphi_inv();
@@ -243,7 +271,7 @@ void move_r<support>::construction::build_index()
         else if constexpr (support == _locate_one_bi) build_sa_run_from_sa();
         else build_iphi_inv_from_sa();
 
-        if constexpr (has_mphi) {
+        if constexpr (needs_LCP_run) {
             if (!rlbwt_from_pfp) build_plcp_run();
         }
 
@@ -268,6 +296,8 @@ void move_r<support>::construction::build_index()
                 build_mphi();
             }
 
+            // builds plcp_pair, if sort_iphi has not built it
+            if (!LCP_run.empty()) build_plcp_pair();
             sort_iphi_inv();
             if (spill_lf && samples_layout == _as_phi_inv_intervals) store_run_ranks();
             build_mphi_inv();
@@ -276,8 +306,11 @@ void move_r<support>::construction::build_index()
             if (spill_lf) load_mlf();
             if (spill_lf) load_data_structures_over_l_();
 
+            if constexpr (has_lcp_minima) build_lcp_minima();
             if (samples_layout == _as_phi_inv_intervals) build_SA_Phi_inv();
         } else if constexpr (has_SA_rlz) {
+            // with LCP minima, the M_Phi_inv the rlz construction builds stores the PLCP values (see build_lcp_minima)
+            if constexpr (has_temporary_plcp) build_plcp_pair();
             build_data_structures_over_l_();
             if (spill) store_data_structures_over_l_();
 
@@ -286,6 +319,21 @@ void move_r<support>::construction::build_index()
             build_SA_rlz();
 
             if (spill) load_data_structures_over_l_();
+
+            if constexpr (has_lcp_minima) {
+                // build_SA_rlz has built M_Phi_inv, unless it has read SA from memory
+                if (idx._M_Phi_inv.empty()) build_mphi_inv();
+                plcp_pair = interleaved_bit_aligned_vectors();
+                build_lcp_minima();
+            }
+        } else if constexpr (has_lcp_minima) {
+            // count-lcp and locate-one-lcp: the temporary M_Phi_inv with the PLCP values (see has_temporary_mphi_inv)
+            build_plcp_pair();
+            sort_iphi_inv();
+            build_mphi_inv();
+            plcp_pair = interleaved_bit_aligned_vectors();
+            build_lcp_minima();
+            build_data_structures_over_l_();
         } else {
             // _locate_one and _locate_one_bi store only the samples
             I_Phi_inv.clear();

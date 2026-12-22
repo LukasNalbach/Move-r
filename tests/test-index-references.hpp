@@ -26,8 +26,8 @@
 
 /**
  * @file test-index-references.hpp
- * @brief naive references of the index tests: suffix array intervals, random documents and the approximate occurrences
- *        of a pattern without and with an error model
+ * @brief naive references of the index tests: suffix array intervals and the approximate occurrences of a pattern
+ *        without and with an error model
  */
 
 #ifndef MOVE_R_TESTS_TEST_INDEX_REFERENCES_HPP
@@ -49,7 +49,6 @@
 #include <gtl/phmap.hpp>
 
 #include <move_rb/apm/model/model.hpp>
-#include <data_structures/documents/document_map.hpp>
 #include <move_rb/apm/query.hpp>
 #include <misc/fasta.hpp>
 #include <misc/hash.hpp>
@@ -95,31 +94,20 @@ inline std::pair<int64_t, int64_t> reference_sa_interval(
 }
 
 /**
- * @brief returns random documents of a text of length n (including the sentinel): the positions are split into
- *        ranges of random lengths, and each range is assigned to one of at most as many documents as there are ranges;
- *        document d is named "d<d>"
- * @param n the number of positions (>= 1)
- * @param max_num_ranges the maximum number of ranges (>= 1)
- * @param gen random number generator
+ * @brief returns the starting positions of the MEMs of length at least min_length of a pattern P, given its matching
+ *        statistics: the positions i with ms[i] >= min_length and (i = 0 or ms[i-1] <= ms[i]), in increasing order
+ * @param ms [0..m-1] ms[i] = length of the longest prefix of P[i..m-1] that occurs in the text (m = |P|)
+ * @param min_length the minimum length of a MEM
  */
-template <typename gen_t>
-inline document_map random_documents(uint64_t n, uint64_t max_num_ranges, gen_t& gen)
+inline std::vector<uint64_t> reference_mem_starts(const std::vector<uint64_t>& ms, uint64_t min_length)
 {
-    const uint64_t num_ranges = std::uniform_int_distribution<uint64_t>(1, std::min(n, max_num_ranges))(gen);
+    std::vector<uint64_t> starts;
 
-    // the starting positions of the ranges, starting with 0
-    std::set<uint64_t> start_set { 0 };
-    while (start_set.size() < num_ranges) start_set.insert(std::uniform_int_distribution<uint64_t>(1, n - 1)(gen));
-    std::vector<uint64_t> starts(start_set.begin(), start_set.end());
+    for (uint64_t i = 0; i < ms.size(); i++) {
+        if (ms[i] >= min_length && (i == 0 || ms[i - 1] <= ms[i])) starts.push_back(i);
+    }
 
-    // [0..num_ranges-1] documents[x] = document of the x-th range
-    const uint64_t num_documents = std::uniform_int_distribution<uint64_t>(1, num_ranges)(gen);
-    std::vector<uint32_t> documents(num_ranges);
-    for (uint32_t& document : documents) document = uint32_t(gen() % num_documents);
-
-    std::vector<std::string> names;
-    for (uint64_t d = 0; d < num_documents; d++) names.push_back("d" + std::to_string(d));
-    return document_map(std::move(starts), std::move(documents), std::move(names));
+    return starts;
 }
 
 // ############################# APPROXIMATE PATTERN MATCHING #############################
@@ -157,7 +145,27 @@ struct apm_text_t {
         while (end < T.size() && separators_before[end + 1] == separators_before[pos]) end++;
         return end - pos;
     }
+
+    /**
+     * @brief returns the text T_rc with the sequences of this text in reverse order (the separator is its own
+     *        complement, see reverse_complement)
+     * @param T_rc the reverse complement of T (it must outlive the result)
+     */
+    apm_text_t reverse_complemented(std::span<const uint8_t> T_rc) const
+    {
+        const uint64_t n = T.size();
+        apm_text_t result(T_rc, false, 0);
+        for (uint64_t i = 0; i <= n; i++) result.separators_before[i] = separators_before[n] - separators_before[n - i];
+        return result;
+    }
 };
+
+// returns the reverse complement of a byte string (see reverse_complement)
+inline std::vector<uint8_t> reverse_complement_bytes(std::span<const uint8_t> s)
+{
+    const std::string rc = reverse_complement(std::string(s.begin(), s.end()));
+    return std::vector<uint8_t>(rc.begin(), rc.end());
+}
 
 /**
  * @brief returns the occurrences of P with at most k mismatches (Hamming distance) that lie in one sequence of the
@@ -258,7 +266,13 @@ struct naive_model_costs {
     std::vector<uint16_t> ins, ins_open; // [0..m-1] the costs of inserting P[i] and of opening a gap with it
     // [0..m] the costs of a deletion at the boundary b between P[b - 1] and P[b] and of opening a gap with it
     std::vector<uint16_t> del, del_open;
+    /* [0..m][0..255] if not empty, del_of_symbol[b][c] is the cost of deleting the text symbol c at boundary b in place
+       of del[b] (with a score of the deletions, see naive_score_t) */
+    std::vector<std::array<uint16_t, num_byte_values>> del_of_symbol;
     std::vector<counter_t> counters; // the counters with a bound of at least 1
+
+    // returns the cost of deleting the text symbol c at boundary b
+    uint16_t del_cost(uint64_t b, uint8_t c) const { return del_of_symbol.empty() ? del[b] : del_of_symbol[b][c]; }
 };
 
 // the symbols of a text that each IUPAC code in a pattern matches with -iupac
@@ -268,21 +282,21 @@ inline const std::map<uint8_t, std::string> iupac_code_symbols {
 };
 
 /**
- * @brief compiles an error model naively for a pattern: by default, a symbol matches itself (with -iupac also the symbols
+ * @brief compiles an error model naively for a read: by default, a symbol matches itself (with -iupac also the symbols
  *        of iupac_code_symbols), a substitution costs 1 (with -qual the Phred quality of its position), an insertion and a deletion
  *        cost 1 and opening a gap costs 0; then the classes add matches, the cost rules set costs in their order, a
  *        counter with bound 0 forbids its operations, a match costs 0, there is no deletion at the ends of P and, with
- *        the Hamming distance, no insertion and no deletion; on the reverse strand, the ranges are mirrored, the symbol
- *        sets are complemented (see reverse_complement) and the qualities are reversed
+ *        the Hamming distance, no insertion and no deletion. The rules apply to the positions and the symbols of P as
+ *        given, also for the reverse strand: there, the reference aligns the read against the reverse complement of
+ *        the text (see costs_of_reverse_complements), so it does not mirror the rules as apm_costs_t::compile does.
  * @param model the model
- * @param P the pattern as it is searched
+ * @param P the read
  * @param quality the qualities of the read (one per symbol)
- * @param reverse_strand whether P is the reverse complement of the read
  * @param bound the largest cost of a valid alignment
  * @param metric the distance metric
  */
 inline naive_model_costs naive_model(const random_model_t& model, std::span<const uint8_t> P,
-    const std::string& quality, bool reverse_strand, uint64_t bound, distance_metric_t metric)
+    const std::string& quality, uint64_t bound, distance_metric_t metric)
 {
     const uint64_t m = P.size();
     naive_model_costs costs;
@@ -296,21 +310,15 @@ inline naive_model_costs naive_model(const random_model_t& model, std::span<cons
     costs.del_open.assign(m + 1, 0);
 
     // returns the positions [b, e) of P in the range of a rule
-    auto positions_of = [&](const model_rule_t& rule) -> std::pair<uint64_t, uint64_t> {
-        auto [b, e] = rule.range.positions(m);
-        return reverse_strand ? std::make_pair(m - e, m - b) : std::make_pair(b, e);
-    };
+    auto positions_of = [&](const model_rule_t& rule) { return rule.range.positions(m); };
 
     // returns whether a symbol set of a rule contains the symbol c (an empty set contains every symbol)
-    auto contains = [&](const std::string& set, uint8_t c) {
-        const std::string symbols = reverse_strand ? reverse_complement(set) : set;
-        return set.empty() || symbols.find(char(c)) != std::string::npos;
-    };
+    auto contains = [&](const std::string& set, uint8_t c) { return set.empty() || set.find(char(c)) != std::string::npos; };
 
     for (uint64_t i = 0; i < m; i++) {
         costs.matches[i][P[i]] = true;
         if (model.iupac && iupac_code_symbols.contains(P[i])) for (char c : iupac_code_symbols.at(P[i])) costs.matches[i][uint8_t(c)] = true;
-        const uint8_t q = model.quality ? uint8_t(quality[reverse_strand ? m - 1 - i : i]) : 0;
+        const uint8_t q = model.quality ? uint8_t(quality[i]) : 0;
         costs.sub[i].fill(!model.quality ? 1 : (q > '!' ? q - '!' : 0));
     }
 
@@ -522,38 +530,75 @@ inline std::vector<std::vector<uint64_t>> reference_model_costs(const apm_text_t
 }
 
 /**
- * @brief a score compiled naively for a pattern P (see apm_score_t): the reference of apm_costs_t::score_reaches
+ * @brief returns the costs of the windows of a text (as reference_model_costs) from the costs of the windows of its
+ *        reverse complement: the window T[s..s+len-1] has the cost of the window of length len that starts at
+ *        n - s - len in the reverse complement
+ * @param costs [0..n-1] the costs of the windows of the reverse complement of the text (as reference_model_costs)
+ * @param none the cost of a window without a valid alignment
+ */
+inline std::vector<std::vector<uint64_t>> costs_of_reverse_complements(const std::vector<std::vector<uint64_t>>& costs,
+    uint64_t none)
+{
+    const uint64_t n = costs.size();
+    std::vector<std::vector<uint64_t>> result(n);
+
+    for (uint64_t s = 0; s < n; s++) {
+        result[s].assign(1, none);
+
+        for (uint64_t len = 1; s + len <= n && len < costs[n - s - len].size(); len++) {
+            result[s].push_back(costs[n - s - len][len]);
+        }
+    }
+
+    return result;
+}
+
+/**
+ * @brief a score compiled naively for a read P (see apm_score_t): the reference of apm_costs_t::score_reaches; the
+ *        factors apply to the positions and the symbols of P as given (see naive_model)
  */
 struct naive_score_t {
     apm_score_t score;
     // [0..m-1][0..255] factors[i][c] = the factor of aligning P[i] to the text symbol c (0 if there is none)
     std::vector<std::array<double, num_byte_values>> factors;
+    std::vector<double> insertions; // [0..m-1] insertions[i] = the factor of inserting P[i] (0 if there is none)
+    // [0..m][0..255] deletions[b][c] = the factor of deleting the text symbol c at boundary b (0 if there is none)
+    std::vector<std::array<double, num_byte_values>> deletions;
     uint64_t span = 0; // the distance between the first and the last position of P with a factor
 
     /**
      * @param score the score, with its threshold and its scale (see set_apm_min_score)
-     * @param P the pattern as it is searched
-     * @param text the text, whose symbols the factors apply to
-     * @param reverse_strand whether P is the reverse complement of the read
+     * @param P the read
+     * @param text the text the read is aligned against, whose symbols the factors apply to
      */
-    naive_score_t(const apm_score_t& score, std::span<const uint8_t> P, std::span<const uint8_t> text, bool reverse_strand)
+    naive_score_t(const apm_score_t& score, std::span<const uint8_t> P, std::span<const uint8_t> text)
         : score(score), factors(P.size())
     {
         const std::vector<uint8_t> symbols = distinct_symbols(text);
         uint64_t first = P.size(), last = 0;
+        const uint64_t offset = score.guide_offset.value_or(0);
 
         for (const apm_score_factor_t& f : score.factors) {
-            if (f.pos >= P.size()) continue;
-            const uint64_t i = reverse_strand ? P.size() - 1 - f.pos : f.pos;
-            // a symbol of the read on the strand of P
-            auto mapped = [&](char c) { return uint8_t(reverse_strand ? reverse_complement(std::string(1, c))[0] : c); };
-            if (P[i] != mapped(f.from) || std::find(symbols.begin(), symbols.end(), mapped(f.to)) == symbols.end()) continue;
-            factors[i][mapped(f.to)] = f.factor;
+            const uint64_t i = offset + f.pos;
+            if (i >= P.size()) continue;
+            const bool occurs = std::find(symbols.begin(), symbols.end(), uint8_t(f.to)) != symbols.end();
+            if (P[i] != uint8_t(f.from) || !occurs) continue;
+            factors[i][uint8_t(f.to)] = f.factor;
             first = std::min(first, i);
             last = std::max(last, i);
         }
 
         if (first <= last) span = last - first;
+        if (score.guide_offset) span = std::min(P.size() - offset, apm_score_tables::guide_length) - 1;
+        insertions.assign(P.size(), 0);
+        deletions.assign(P.size() + 1, {});
+
+        for (const auto& factor : score.bulge_factors) {
+            // a deletion before position i lies at boundary i
+            const uint64_t i = offset + factor.pos;
+            if (factor.from == '-' && i <= P.size()) deletions[i][uint8_t(factor.to)] = factor.factor;
+            else if (i < P.size() && P[i] == uint8_t(factor.from)) insertions[i] = factor.factor;
+        }
     }
 
     /**
@@ -572,8 +617,37 @@ struct naive_score_t {
             positions.push_back(i);
         }
 
+        return reaches(product, positions);
+    }
+
+    // evaluates the complete alignment represented by a CIGAR
+    bool reaches(const cigar_t<uint8_t>& cigar) const
+    {
+        std::vector<uint64_t> positions;
+        double product = 1;
+        uint64_t i = 0;
+
+        for (const auto& run : cigar) {
+            if (run.op == cigar_op_t::MATCH) {
+                i += run.len;
+            } else if (run.op == cigar_op_t::DEL) {
+                // a deletion has the position of the symbol of the read to its right
+                product *= deletions[i][run.sym];
+                positions.push_back(i);
+            } else {
+                product *= run.op == cigar_op_t::INS ? insertions[i] : factors[i][run.sym];
+                positions.push_back(i++);
+            }
+        }
+
+        return reaches(product, positions);
+    }
+
+    bool reaches(double product, const std::vector<uint64_t>& positions) const
+    {
         if (score.kind == APM_SCORE_MIT && positions.size() >= 2) {
-            const double mean_distance = double(positions.back() - positions.front()) / double(positions.size() - 1);
+            const auto [first, last] = std::ranges::minmax_element(positions);
+            const double mean_distance = double(*last - *first) / double(positions.size() - 1);
             if (span > 0) product /= (double(span) - mean_distance) / double(span) * 4 + 1;
             product /= double(positions.size() * positions.size());
         }
@@ -581,6 +655,63 @@ struct naive_score_t {
         return product >= score.min_score;
     }
 };
+
+// enumerates the alignments of a short pattern, without score pruning, and scores completed paths
+inline std::vector<uint64_t> reference_scored_prefixes(std::span<const uint8_t> P, std::span<const uint8_t> text,
+    const naive_model_costs& costs, const naive_score_t& score)
+{
+    std::vector<uint64_t> result(std::min(text.size(), P.size() + costs.bound) + 1, costs.bound + 1);
+    cigar_t<uint8_t> path;
+
+    auto visit = [&](auto&& self, uint64_t i, uint64_t j, last_operation_t prev, const model_alignment_t& alignment) -> void {
+        if (i == P.size()) {
+            if (j > 0 && alignment.cost < result[j] && score.reaches(path)) result[j] = alignment.cost;
+            return;
+        }
+
+        auto step = [&](uint64_t next_i, uint64_t next_j, last_operation_t op, cigar_run_t<uint8_t> run,
+            const model_alignment_t& next) {
+            path.push_back(run);
+            self(self, next_i, next_j, op, next);
+            path.pop_back();
+        };
+
+        if (j + 1 < result.size()) {
+            const uint8_t c = text[j];
+            const bool match = costs.matches[i][c];
+            auto next = alignment;
+            if (next.add(costs, costs.sub[i][c], [&](const auto& counter) { return !match && counter.sub[i]; }))
+                step(i + 1, j + 1, _last_match, match ? MATCH<uint8_t>() : MISMATCH(c), next);
+            next = alignment;
+            if (i > 0 && next.add(costs, costs.del_cost(i, c), [&](const auto& counter) { return counter.del[i]; })
+                && (prev == _last_deletion || next.add(costs, costs.del_open[i], [&](const auto& counter) { return counter.del_open[i]; })))
+                step(i, j + 1, _last_deletion, DEL(c), next);
+        }
+
+        auto next = alignment;
+        if (next.add(costs, costs.ins[i], [&](const auto& counter) { return counter.ins[i]; })
+            && (prev == _last_insertion || next.add(costs, costs.ins_open[i], [&](const auto& counter) { return counter.ins_open[i]; })))
+            step(i + 1, j, _last_insertion, INS(P[i]), next);
+    };
+    visit(visit, 0, 0, _last_match, {0, std::vector<uint64_t>(costs.counters.size(), 0)});
+    return result;
+}
+
+/**
+ * @brief returns the CIGAR of an alignment of the reverse complements of the pattern and the text of an alignment: its
+ *        runs in reverse order, with the complements of their symbols (see reverse_complement)
+ * @param cigar the CIGAR of the alignment
+ */
+inline cigar_t<uint8_t> reverse_complement_cigar(const cigar_t<uint8_t>& cigar)
+{
+    cigar_t<uint8_t> result(cigar.rbegin(), cigar.rend());
+
+    for (cigar_run_t<uint8_t>& run : result) {
+        if (run.op != cigar_op_t::MATCH) run.sym = uint8_t(reverse_complement(std::string(1, char(run.sym)))[0]);
+    }
+
+    return result;
+}
 
 /**
  * @brief returns the cost of the alignment of P to text[pos..pos+len-1] given by a CIGAR under an error model, or
@@ -615,7 +746,7 @@ inline uint64_t model_cigar_cost(const apm_text_t& text, std::span<const uint8_t
                 i++; state = _last_insertion;
             } else {
                 if (j >= len || text.T[pos + j] != run.sym) return invalid;
-                valid = alignment.add(costs, costs.del[i], [&](const auto& c) { return c.del[i]; }) && (state == _last_deletion
+                valid = alignment.add(costs, costs.del_cost(i, run.sym), [&](const auto& c) { return c.del[i]; }) && (state == _last_deletion
                     || alignment.add(costs, costs.del_open[i], [&](const auto& c) { return c.del_open[i]; }));
                 j++; state = _last_deletion;
             }

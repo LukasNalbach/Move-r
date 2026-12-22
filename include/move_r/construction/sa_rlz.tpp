@@ -171,6 +171,11 @@ void move_r<support>::construction::build_SA_rlz() requires(has_SA_rlz)
         }
 
         log_phase_end("time_sample_sa_rlz");
+    } else if constexpr (has_lcp_minima) {
+        /* build_index builds M_Phi_inv for the LCP minima from I_Phi_inv after the rlz construction, which frees
+           I_Phi_inv */
+        store_iphi_inv();
+        load_iphi_inv(false);
     }
 
     // returns SA^d[i] = SA[i] - SA[i-1] + n (SA[0] = n - 1 for i = 0)
@@ -211,10 +216,14 @@ void move_r<support>::construction::build_SA_rlz() requires(has_SA_rlz)
         mlf_starts = elias_fano_bit_vector();
         phi_inv_starts = elias_fano_bit_vector();
 
-        // the temporary M_Phi_inv is not stored in the index
-        idx._M_Phi_inv = mphi_t();
-        idx.r__ = 0;
-        r__ = 0;
+        // the temporary M_Phi_inv is kept only if the index builds its LCP minima from it (see build_lcp_minima)
+        if constexpr (!has_lcp_minima) {
+            idx._M_Phi_inv = mphi_t();
+            idx.r__ = 0;
+            r__ = 0;
+        }
+    } else if constexpr (has_lcp_minima) {
+        load_iphi_inv();
     }
 }
 

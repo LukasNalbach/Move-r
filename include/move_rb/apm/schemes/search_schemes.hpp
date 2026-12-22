@@ -83,8 +83,9 @@ inline bool fits_search_scheme(uint64_t m, const search_scheme_t& scheme) { retu
  */
 inline std::string too_short_for_scheme(const std::string& pattern, uint64_t m, const search_scheme_t& scheme)
 {
-    return pattern + " has " + std::to_string(m) + " symbols; the search scheme with " + std::to_string(scheme.p)
-        + " parts needs at least " + std::to_string(scheme.p + 1);
+    return pattern + " has " + std::to_string(m) + " symbols, but its search scheme for up to "
+        + std::to_string(scheme.k) + " errors has " + std::to_string(scheme.p) + " parts and needs at least "
+        + std::to_string(scheme.p + 1) + " symbols";
 }
 
 /**

@@ -44,6 +44,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <ips2ra.hpp>
+
 #include <misc/utils.hpp>
 #include <misc/query_support.hpp>
 #include <misc/memory.hpp>
@@ -56,16 +58,17 @@
 #include <move_rb/apm/edit_distance_matrix.hpp>
 #include <move_rb/apm/cigar.hpp>
 
-// bit-field widths of a packed aprx_occ_t: position, length and error count (10 bytes together)
+// bit-field widths of a packed aprx_occ_t: position, length and error count (12 bytes together)
 static constexpr uint32_t aprx_occ_pos_bits = 48; // positions up to 2^48 - 1 (see uint48_t)
-static constexpr uint32_t aprx_occ_len_bits = 24; // lengths up to 2^24 - 1 (an occurrence has at most m + k symbols)
-static constexpr uint32_t aprx_occ_err_bits = 8;  // error counts up to 2^8 - 1 (an occurrence has at most k errors)
+static constexpr uint32_t aprx_occ_len_bits = 32; // lengths up to 2^32 - 1 (an occurrence has at most m + k symbols)
+static constexpr uint32_t aprx_occ_err_bits = 16; // error counts up to 2^16 - 2 (an occurrence has at most k errors)
 
 // the largest length of an approximate occurrence (see aprx_occ_t)
 static constexpr uint64_t aprx_occ_max_len = (uint64_t(1) << aprx_occ_len_bits) - 1;
 
-// the largest error count of an approximate occurrence, its cost with an error model (see aprx_occ_t)
-static constexpr uint64_t aprx_occ_max_err = (uint64_t(1) << aprx_occ_err_bits) - 1;
+/* the largest error count of an approximate occurrence, its cost with an error model (see aprx_occ_t); the cost
+   2^16 - 1 marks a forbidden operation (see apm_forbidden) */
+static constexpr uint64_t aprx_occ_max_err = (uint64_t(1) << aprx_occ_err_bits) - 2;
 
 /**
  * @brief throws std::invalid_argument if an occurrence can be longer than aprx_occ_max_len
@@ -84,7 +87,7 @@ inline void require_storable_occurrence_length(uint64_t max_len)
  *        packed GCC struct (see packed_bit_fields)
  *
  * With a CIGAR, the occurrence also stores the index cig_idx of its CIGAR in the vector of CIGARs returned by locate;
- * all occurrences of an SA interval have the same CIGAR. An occurrence has 10 bytes without and 14 bytes with a CIGAR
+ * all occurrences of an SA interval have the same CIGAR. An occurrence has 12 bytes without and 16 bytes with a CIGAR
  * index.
  * @tparam mode whether the occurrence also stores the index of its CIGAR
  */
@@ -146,6 +149,12 @@ static_assert(sizeof(aprx_occ_t<CIGAR>) == sizeof(aprx_occ_t<NO_CIGAR>) + sizeof
 struct key_of_pos {
     template <typename occ_t>
     inline auto operator()(const occ_t& occurrence) const { return occurrence.pos(); }
+};
+
+// key function for radix_sort: returns the position after the last symbol of an occurrence (see aprx_occ_t)
+struct key_of_end {
+    template <typename occ_t>
+    inline auto operator()(const occ_t& occurrence) const { return occurrence.pos() + occurrence.len(); }
 };
 
 /**
@@ -454,18 +463,19 @@ template <cigar_mode_t mode = NO_CIGAR>
 inline void select_covering_occurrences(std::vector<aprx_occ_t<mode>>& Occ, uint64_t max_dist)
 {
     enum : uint8_t { UNCOVERED, COVERED, KEPT };
-    constexpr uint64_t num_errs = uint64_t(1) << aprx_occ_err_bits;
     const uint64_t n = Occ.size();
+    uint64_t num_errs = 0; // the largest error count plus one
+    for (const auto& occ : Occ) num_errs = std::max<uint64_t>(num_errs, occ.err() + 1);
 
     // whether each occurrence is uncovered, covered or kept: [0..n-1] state[i] is the state of Occ[i]
     std::vector<uint8_t> state(n, UNCOVERED);
 
     /* the indices in Occ of the occurrences, sorted by error count, then by position: [0..n-1] by_err[x] is the index of
        the x-th occurrence; the occurrences with e errors are by_err[err_beg[e]..err_beg[e + 1] - 1] */
-    std::array<uint64_t, num_errs + 1> err_beg {};
+    std::vector<uint64_t> err_beg(num_errs + 1, 0);
     for (const auto& occ : Occ) err_beg[occ.err() + 1]++;
     for (uint64_t err = 0; err < num_errs; err++) err_beg[err + 1] += err_beg[err];
-    std::array<uint64_t, num_errs + 1> err_end = err_beg;
+    std::vector<uint64_t> err_end = err_beg;
     no_init_vector<uint64_t> by_err;
     resize_no_init(by_err, n);
     for (uint64_t i = 0; i < n; i++) by_err[err_end[Occ[i].err()]++] = i;
@@ -498,6 +508,31 @@ inline void select_covering_occurrences(std::vector<aprx_occ_t<mode>>& Occ, uint
     uint64_t write_idx = 0;
     for (uint64_t i = 0; i < n; i++) if (state[i] == KEPT) Occ[write_idx++] = std::move(Occ[i]);
     Occ.resize(write_idx);
+}
+
+/**
+ * @brief keeps one occurrence per end (pos + len), one with the fewest errors and the shortest among them, and sorts
+ *        the kept occurrences by their positions
+ * @tparam mode whether the occurrences store a CIGAR index (moved along with the kept occurrences)
+ * @param Occ the occurrences, in any order; filtered in place
+ */
+template <cigar_mode_t mode = NO_CIGAR>
+inline void select_cheapest_per_end(std::vector<aprx_occ_t<mode>>& Occ)
+{
+    ips2ra::sort(Occ.begin(), Occ.end(), key_of_end {});
+    uint64_t write_idx = 0;
+
+    for (uint64_t x = 0; x < Occ.size(); x++) {
+        if (write_idx > 0 && key_of_end {}(Occ[write_idx - 1]) == key_of_end {}(Occ[x])) {
+            aprx_occ_t<mode>& kept = Occ[write_idx - 1];
+            if (Occ[x].err() < kept.err() || (Occ[x].err() == kept.err() && Occ[x].len() < kept.len())) kept = Occ[x];
+        } else {
+            Occ[write_idx++] = Occ[x];
+        }
+    }
+
+    Occ.resize(write_idx);
+    ips2ra::sort(Occ.begin(), Occ.end(), key_of_pos {});
 }
 
 /** @brief the distance metric used for approximate pattern matching */
@@ -539,9 +574,12 @@ struct apm_params_t {
        and an alignment is valid if it has at most k errors (the k of the search scheme) and does not start or end
        with a deletion. With a model, the k of the search scheme must be at least costs->max_errors(), and each
        occurrence is reported with its cost as its error count. With edit distance and a model, the occurrences are
-       reported in increasing order of their positions, and for every valid alignment that starts at a position i, an
-       occurrence with at most the same cost is reported that starts at most 2 * costs->max_errors() + 1 positions
-       away from i */
+       reported in increasing order of their positions: if no error is possible at the last symbol of P (see
+       apm_costs_t::exact_last), one for every position at which a valid alignment ends, with the smallest cost of
+       these alignments; else if no error is possible at the first symbol of P, one for every position at which a valid
+       alignment starts, with the smallest cost of these alignments; otherwise, for every valid alignment that starts
+       at a position i, an occurrence with at most the same cost that starts at most 2 * costs->max_errors() + 1
+       positions away from i */
     const apm_costs_t* costs = nullptr;
 
     /* with an error model: true <=> apm_model_plan lowers the upper bound of each step of a search to the largest

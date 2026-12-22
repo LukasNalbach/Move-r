@@ -329,6 +329,33 @@ void move_r<support>::construction::build_plcp_run()
 }
 
 template <move_r_support support>
+void move_r<support>::construction::build_plcp_pair()
+{
+    log_phase_start("sorting LCP_run");
+
+    // the pairs (SA[i], x), where i is the starting position of the x-th run in L; sorted by SA[i]
+    mds_pairs by_text(r, n);
+
+    #pragma omp parallel for num_threads(p)
+    for (uint64_t x = 0; x < r; x++) {
+        by_text.set<0>(x, I_Phi_inv.get<1>(x));
+        by_text.set<1>(x, x);
+    }
+
+    by_text.sort_by<0>(p);
+    plcp_pair = interleaved_bit_aligned_vectors({ idx._plcp_row_width });
+    plcp_pair.resize_no_init(r, p);
+
+    #pragma omp parallel for num_threads(p)
+    for (uint64_t k = 0; k < r; k++)
+        plcp_pair.template set_parallel<0, uint64_t>(k, LCP_run.template get<0, uint64_t>(by_text.get<1>(k)));
+
+    // build_lcp_minima reads LCP_run
+    if constexpr (!has_lcp_minima) LCP_run = interleaved_bit_aligned_vectors();
+    log_phase_end("time_order_runs_by_text");
+}
+
+template <move_r_support support>
 void move_r<support>::construction::sort_iphi_inv()
 {
     log_phase_start("sorting I_Phi_inv");

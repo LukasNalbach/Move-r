@@ -58,7 +58,7 @@ struct query_cli_t {
     bool locate = false; // true <=> move-r locate
     std::string query_name; // count or locate
     query_options_t options; // -p, -o, -m
-    exact_alignment_cli_t exact; // -sam, -bed, -rc
+    exact_alignment_cli_t exact; // -sam, -bed, -no-revcompl
     std::string path_index_file;
     std::string path_patterns_file; // empty <=> the patterns are read from stdin interactively
     std::string command_line; // the command line, for the program line of the SAM header
@@ -75,15 +75,16 @@ void print_help(std::ostream& out)
     help_printer h(out);
 
     if (cli.locate) {
-        h.intro("move-r locate: locates the occurrences of patterns (with an index built with -s locate-one: one "
-            "occurrence of each pattern).", "move-r locate [options] <index_file> [<patterns_file>]");
+        h.intro("move-r locate: locates the occurrences of patterns.",
+            "move-r locate [options] <index_file> [<patterns_file>]");
     } else {
         h.intro("move-r count: counts the occurrences of patterns.",
             "move-r count [options] <index_file> [<patterns_file>]");
     }
 
     h.group("arguments");
-    h.option("<index_file>", "", "an index built with move-r build");
+    h.option("<index_file>", "", cli.locate ? "an index built with move-r build (not with -s count or count-lcp)"
+        : "an index built with move-r build");
     h.option("<patterns_file>", "", patterns_file_help + "; without it, "
         "the patterns are read from stdin (one per line) and the results are printed");
 
@@ -102,31 +103,6 @@ void print_help(std::ostream& out)
     h.option_threads();
     h.group("measurement");
     h.option_measurement();
-}
-
-/**
- * @brief returns the occurrences of a pattern: all of them, or one if the index supports locating only one
- * @tparam support the support type of the index
- * @param index the index
- * @param pattern the pattern
- * @param occurrences is set to the occurrences
- * @return the number of occurrences of the pattern
- */
-template <move_r_support support>
-uint64_t locate_pattern(const move_r<support>& index, const std::string& pattern, std::vector<uint48_t>& occurrences)
-{
-    occurrences.clear();
-
-    if constexpr (move_r<support>::supports_multiple_locate) {
-        occurrences = index.locate(pattern);
-        return occurrences.size();
-    } else {
-        auto ctx = index.query();
-        for (uint64_t j = pattern.size(); j > 0; j--) if (!ctx.prepend(pattern[j - 1])) return 0;
-        if (pattern.empty()) return index.input_size();
-        occurrences.push_back(ctx.one_occ());
-        return ctx.num_occ();
-    }
 }
 
 /**
@@ -178,11 +154,14 @@ void run_queries(const move_r<support>& index)
             auto start = now();
 
             if (cli.locate) {
-                if constexpr (move_r<support>::supports_locate) {
-                    count = locate_pattern(index, pattern.seq, st.occurrences);
+                if constexpr (move_r<support>::supports_multiple_locate) {
+                    st.occurrences = index.locate(pattern.seq);
+                    count = st.occurrences.size();
 
-                    if (search_reverse_complements)
-                        count += locate_pattern(index, reverse_complement(pattern.seq), st.rc_occurrences);
+                    if (search_reverse_complements) {
+                        st.rc_occurrences = index.locate(reverse_complement(pattern.seq));
+                        count += st.rc_occurrences.size();
+                    }
                 }
             } else {
                 count = index.count(pattern.seq);
@@ -276,11 +255,11 @@ void run_interactive_queries(const move_r<support>& index)
         auto start = now();
 
         if (cli.locate) {
-            if constexpr (move_r<support>::supports_locate) {
-                const uint64_t count = locate_pattern(index, pattern, occurrences);
+            if constexpr (move_r<support>::supports_multiple_locate) {
+                occurrences = index.locate(pattern);
                 ips2ra::sort(occurrences.begin(), occurrences.end(), key_of_value {});
-                std::cout << occurrence_count(count) << " (" << format_time(time_diff_ns(start, now())) << ")";
-                if (!occurrences.empty()) std::cout << (move_r<support>::supports_multiple_locate ? ":" : ", e.g.:");
+                std::cout << occurrence_count(occurrences.size()) << " (" << format_time(time_diff_ns(start, now())) << ")";
+                if (!occurrences.empty()) std::cout << ':';
                 print_occurrences(std::cout, occurrences, max_printed);
                 std::cout << std::endl;
             }
@@ -323,15 +302,19 @@ int run_query(int argc, char** argv, bool locate)
         if (!cli.path_patterns_file.empty() && cli.path_patterns_file != "-")
             require_readable(std::ifstream(cli.path_patterns_file), cli.path_patterns_file);
 
-        open_output_file(cli.output_file, cli.options.path_output_file);
-        open_exact_alignment_files(cli.exact);
         const move_r_support support = move_r<>::peek_support(cli.index_file);
 
         const bool known = dispatch_move_r_index(support, [&]<move_r_support supp>() {
-            if constexpr (!move_r<supp>::supports_locate) {
-                if (locate) throw std::runtime_error(cli.path_index_file + " does not support locate (see move-r build -s)");
+            if constexpr (!move_r<supp>::supports_multiple_locate) {
+                if (locate) {
+                    throw std::runtime_error(cli.path_index_file + " cannot locate (it was built with -s "
+                        + move_r_support_option_name(supp) + "): locate needs -s locate-move or locate-rlzsa, each "
+                        "also with the suffix -lcp");
+                }
             }
 
+            open_output_file(cli.output_file, cli.options.path_output_file);
+            open_exact_alignment_files(cli.exact);
             move_r<supp> index;
             load_index_with_progress(index, cli.index_file);
             cli.index_file.close();

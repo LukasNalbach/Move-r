@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <omp.h>
+#include <misc/threads.hpp>
 
 #include <misc/cli_help.hpp>
 #include <misc/files.hpp>
@@ -49,9 +50,9 @@
 
 /** @brief the options of a revert mode */
 struct revert_cli_t {
-    bool in_memory = false; // -im: the whole text is kept in memory while reverting, then written to the output file
+    bool in_memory = false; // -in-memory: the whole text is kept in memory while reverting, then written to the output file
     bool reversed = false; // -rev: the reversed text is written
-    uint64_t num_threads = omp_get_max_threads(); // -p
+    uint64_t num_threads = num_allowed_cpus(); // -p
     std::string path_index_file; // <index_file>
     std::string path_output_file; // <output_file>
     std::string text_name; // -m: <name>, the name of the text in the measurement file
@@ -87,7 +88,7 @@ inline void print_revert_help(std::ostream& out, const revert_mode_t& mode)
 
     h.group("execution");
     h.option_threads();
-    h.option("-im", "", "keep the whole text in memory while reverting (n bytes)");
+    h.option("-in-memory", "", "keep the whole text in memory while reverting (n bytes)");
     h.group("measurement");
     h.option_measurement();
 }
@@ -211,7 +212,7 @@ int run_revert_mode(int argc, char** argv, const revert_mode_t& mode, dispatch_f
 
             if (s == "-m") {
                 read_measurement_option(args, cli.mf, cli.text_name);
-            } else if (s == "-im") {
+            } else if (s == "-in-memory") {
                 cli.in_memory = true;
             } else if (s == "-p") {
                 cli.num_threads = args.integer("-p", 1);

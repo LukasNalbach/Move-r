@@ -108,7 +108,7 @@ void move_rb<support>::log_data_structure_sizes() const
     log_direction_sizes<LEFT>();
     log_direction_sizes<RIGHT>();
     if (has_documents())
-        log_component("document map (" + format_count(_docs.num_documents(), "document") + ")", _docs.size_in_bytes());
+        log_component("documents (" + format_count(_docs.num_documents(), "document") + ")", _docs.size_in_bytes());
     if (_seq_data.has_sequences()) log_component("FASTA sequences", _seq_data.size_in_bytes());
     if (owner) end_listing();
 }
@@ -178,7 +178,7 @@ void move_rb<support>::log_data_structure_sizes(std::ostream& out) const
 
     if (has_documents()) {
         out << " num_documents=" << _docs.num_documents();
-        out << " size_document_array=" << _docs.size_in_bytes();
+        out << " size_documents=" << _docs.size_in_bytes();
     }
 }
 
@@ -204,7 +204,7 @@ void move_rb<support>::serialize(std::ostream& out) const
 
     _seq_data.serialize(out);
     _context_tables.serialize(out);
-    // a byte stating whether the document map is stored, then the document map
+    // a byte stating whether documents are stored, then the documents
     const uint8_t has_docs = has_documents();
     out.write((const char*) &has_docs, sizeof(has_docs));
     if (has_docs) _docs.serialize(out);
@@ -235,7 +235,7 @@ void move_rb<support>::load(std::istream& in)
 
     _seq_data.load(in);
     _context_tables.load(in);
-    _docs = document_array();
+    _docs = document_structures();
     uint8_t has_docs = 0;
     in.read((char*) &has_docs, sizeof(has_docs));
     if (has_docs) _docs.load(in);

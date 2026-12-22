@@ -41,17 +41,19 @@
  * @tparam callback_t type of callback
  * @param support the support type read from the serialized index (see move_r::peek_support)
  * @param callback a generic callable with the template parameter <support>
- * @return false <=> the support type is unknown
+ * @return false <=> move-r build does not offer the support type
  */
 template <typename callback_t>
 bool dispatch_move_r_index(move_r_support support, callback_t&& callback)
 {
     switch (support) {
-        case _count:          callback.template operator()<_count>(); return true;
-        case _locate_one:     callback.template operator()<_locate_one>(); return true;
-        case _locate_move:    callback.template operator()<_locate_move>(); return true;
-        case _locate_rlzsa:   callback.template operator()<_locate_rlzsa>(); return true;
-        default:              return false;
+        case _count:            callback.template operator()<_count>(); return true;
+        case _count_lcp:        callback.template operator()<_count_lcp>(); return true;
+        case _locate_move:      callback.template operator()<_locate_move>(); return true;
+        case _locate_move_lcp:  callback.template operator()<_locate_move_lcp>(); return true;
+        case _locate_rlzsa:     callback.template operator()<_locate_rlzsa>(); return true;
+        case _locate_rlzsa_lcp: callback.template operator()<_locate_rlzsa_lcp>(); return true;
+        default:                return false;
     }
 }
 
@@ -69,7 +71,7 @@ inline std::string move_r_support_option_name(move_r_support support)
 
 /**
  * @brief returns the support type with a name of the option -s of move-r build
- * @param name the name (count, locate-one, locate-move or locate-rlzsa)
+ * @param name the name (count, count-lcp, locate-move, locate-move-lcp, locate-rlzsa or locate-rlzsa-lcp)
  * @param support is set to the support type
  * @return false <=> there is no support type with the name
  */

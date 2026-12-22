@@ -44,12 +44,16 @@
     X(_count) \
     X(_locate_one) \
     X(_count_bi) \
-    X(_locate_move_bi)
+    X(_locate_move_bi) \
+    X(_locate_one_lcp) \
+    X(_locate_move_lcp)
 #define MOVE_R_CLASSES_2(X) \
     X(_locate_move) \
     X(_locate_rlzsa) \
     X(_locate_rlzsa_bi) \
-    X(_locate_one_bi)
+    X(_locate_one_bi) \
+    X(_count_lcp) \
+    X(_locate_rlzsa_lcp)
 #define MOVE_R_CLASSES(X) \
     MOVE_R_CLASSES_1(X) \
     MOVE_R_CLASSES_2(X)
@@ -57,6 +61,7 @@
 // the index types with an rlz of the differential suffix array (see has_SA_rlz)
 #define MOVE_R_SA_RLZ_CLASSES(X) \
     X(_locate_rlzsa) \
+    X(_locate_rlzsa_lcp) \
     X(_locate_rlzsa_bi)
 
 /* The phases of the construction (without member templates), grouped by the files defining them. Each phase
@@ -102,7 +107,7 @@
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::store_rlbwt(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::load_rlbwt();
 
-// the move data structures and the samples (move_lf.tpp, move_phi.tpp, load_store.tpp)
+// the move data structures, the samples and the LCP minima (move_lf.tpp, move_phi.tpp, lcp_minima.tpp, load_store.tpp)
 #define MOVE_R_CONSTRUCTION_MOVE_MEMBERS(prefix, supp) \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::build_mlf(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::build_SA_run_from_iphi_inv(); \
@@ -120,6 +125,8 @@
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::sort_iphi_inv(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::sort_iphi(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::build_plcp_run(); \
+    prefix template void MOVE_R_CONSTRUCTION_OF(supp)::build_plcp_pair(); \
+    prefix template void MOVE_R_CONSTRUCTION_OF(supp)::build_lcp_minima(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::store_run_ranks(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::store_mlf(); \
     prefix template void MOVE_R_CONSTRUCTION_OF(supp)::load_mlf(); \

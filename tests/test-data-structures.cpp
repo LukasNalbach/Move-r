@@ -26,7 +26,7 @@
 
 /**
  * @file test-data-structures.cpp
- * @brief fuzz tests of the data structures: bit vectors, sets, arrays and others
+ * @brief fuzz tests of the data structures: bit vectors, sets, arrays, LCP minima and others
  */
 
 #include <algorithm>
@@ -55,6 +55,7 @@
 #include <data_structures/symbol_groups.hpp>
 #include <data_structures/pred_succ_block.hpp>
 #include <data_structures/interleaved_bit_aligned_vectors.hpp>
+#include <data_structures/lcp_interval_minima.hpp>
 #include <data_structures/uint_bytes_array.hpp>
 #include <data_structures/documents/document_map.hpp>
 #include <misc/utils.hpp>
@@ -77,13 +78,13 @@ uint64_t max_num_threads = omp_get_max_threads();
 constexpr uint64_t min_fuzz_input_size = 2000;
 
 // number of random inputs of each fuzz test (see fuzz_iterations; the tests without an entry use the default)
-constexpr uint64_t num_iterations_plain_bit_vector = 138000;
-constexpr uint64_t num_iterations_elias_fano_bit_vector = 30000;
+constexpr uint64_t num_iterations_bit_vector = 168000;
 constexpr uint64_t num_iterations_interleaved_bit_aligned_vectors = 96000;
 constexpr uint64_t num_iterations_wavelet_tree_prefix_sum = 500;
 constexpr uint64_t num_iterations_pred_succ_occ = 600;
 constexpr uint64_t num_iterations_symbol_groups = 600;
 constexpr uint64_t num_iterations_pred_succ_block = 6000;
+constexpr uint64_t num_iterations_lcp_interval_minima = 2000;
 constexpr uint64_t num_iterations_packed_values = 10000;
 
 // maximum input size of a fuzz test relative to max_input_size (the tests without an entry use max_input_size)
@@ -124,6 +125,10 @@ constexpr uint64_t max_log_group_size = 8;
 // verify_pred_succ_block: the largest alphabet size and number of queries
 constexpr int32_t psb_max_sigma = 60;
 constexpr uint64_t psb_max_num_queries = 4000;
+// verify_lcp_interval_minima: consecutive offsets and consecutive values differ by 1 to max_step; the smallest value
+// is smaller than max_base_value
+constexpr uint64_t max_step = 4;
+constexpr uint64_t max_base_value = 100;
 // verify_parse_double: the locale with a comma as the decimal separator, which the check sets with probability 1/2
 // (malloc_count sets LC_NUMERIC to the locale of the user)
 constexpr const char* comma_locale = "de_DE.UTF-8";
@@ -686,6 +691,60 @@ static void verify_pred_succ_block(gen_t& gen, uint64_t max_size)
     verify_pred_succ_queries<uint8_t>(index_reloaded, input, sym_distrib, num_queries, "pred_succ_block (reloaded)", gen);
 }
 
+// exposes lcp_interval_minima::minima_of
+struct lcp_interval_minima_access : lcp_interval_minima {
+    using lcp_interval_minima::minima_of;
+};
+
+/**
+ * @brief compares lcp_interval_minima::minima_of with a scan for every offset of one random input interval: the
+ *        values of the pairs decrease and then increase in the order of the offsets (the smallest value possibly
+ *        twice), and there are up to 8 * (cache line size in bytes) pairs
+ * @tparam gen_t random number generator type
+ * @param gen random number generator
+ */
+template <typename gen_t>
+static void verify_lcp_interval_minima(gen_t& gen)
+{
+    // at most as many pairs as a cache line has bits
+    const uint64_t max_pairs =
+        std::numeric_limits<uint8_t>::digits * cache_aligned_no_init_allocator<uint64_t>::alignment;
+    const uint64_t count = 1 + gen() % max_pairs;
+    const uint64_t bottom = gen() % count;
+    // [0..count-1] the offsets of the pairs, strictly increasing, and their values (decreasing down to
+    // values[bottom], then increasing)
+    std::vector<uint64_t> offsets(count), values(count);
+    offsets[0] = 1 + gen() % max_step;
+    for (uint64_t i = 1; i < count; i++) offsets[i] = offsets[i - 1] + 1 + gen() % max_step;
+    values[bottom] = gen() % max_base_value;
+    for (uint64_t i = bottom; i > 0; i--) values[i - 1] = values[i] + 1 + gen() % max_step;
+    for (uint64_t i = bottom + 1; i < count; i++) values[i] = values[i - 1] + 1 + gen() % max_step;
+    if (bottom + 1 < count && gen() % 2 == 0) values[bottom + 1] = values[bottom];
+    const uint8_t width_offset = std::bit_width(offsets[count - 1]);
+    const uint8_t width_value = std::max<uint8_t>(1, std::bit_width(std::max(values[0], values[count - 1])));
+    interleaved_bit_aligned_vectors pairs({ width_offset, width_value });
+    pairs.resize(count);
+
+    for (uint64_t j = 0; j < count; j++) {
+        pairs.set<0>(j, offsets[j]);
+        pairs.set<1>(j, values[j]);
+    }
+
+    for (uint64_t o = 0; o <= offsets[count - 1]; o++) {
+        uint64_t prefix = std::numeric_limits<uint64_t>::max();
+        uint64_t suffix = std::numeric_limits<uint64_t>::max();
+
+        for (uint64_t j = 0; j < count; j++) {
+            if (offsets[j] <= o) prefix = std::min(prefix, values[j]);
+            else suffix = std::min(suffix, values[j]);
+        }
+
+        const auto minima = lcp_interval_minima_access::minima_of(pairs, 0, pairs.size(), o);
+        ASSERT_EQ(minima.prefix, prefix) << "offset " << o << " of " << count << " pairs";
+        ASSERT_EQ(minima.suffix, suffix) << "offset " << o << " of " << count << " pairs";
+    }
+}
+
 // writes random patterns in a random one of the four formats of pattern_reader to a file and checks that they are
 // read back with their names
 void verify_pattern_reader(uint64_t max_size)
@@ -910,18 +969,15 @@ TEST(test_data_structures, pattern_reader)
     }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 
-TEST(test_data_structures, plain_bit_vector)
+// a plain and an Elias-Fano bit vector in turn
+TEST(test_data_structures, bit_vector)
 {
-    run_fuzz("plain-bit-vector", {
-        { "verify", [](uint64_t) { verify_bit_vector<plain_bit_vector>(random_bit_vector(gen, max_input_size)); }, true },
-    }, fuzz_iterations(num_iterations_plain_bit_vector), &max_input_size, min_fuzz_input_size);
-}
-
-TEST(test_data_structures, elias_fano_bit_vector)
-{
-    run_fuzz("elias-fano-bit-vector", {
-        { "verify", [](uint64_t) { verify_bit_vector<elias_fano_bit_vector>(random_bit_vector(gen, max_input_size)); }, true },
-    }, fuzz_iterations(num_iterations_elias_fano_bit_vector), &max_input_size, min_fuzz_input_size);
+    run_fuzz("bit-vector", {
+        { "verify", [](uint64_t i) {
+            if (i % 2 == 0) verify_bit_vector<plain_bit_vector>(random_bit_vector(gen, max_input_size));
+            else verify_bit_vector<elias_fano_bit_vector>(random_bit_vector(gen, max_input_size));
+        }, true },
+    }, fuzz_iterations(num_iterations_bit_vector), &max_input_size, min_fuzz_input_size);
 }
 
 TEST(test_data_structures, rank_select_set)
@@ -931,11 +987,14 @@ TEST(test_data_structures, rank_select_set)
     }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 
+// single values and pairs in turn
 TEST(test_data_structures, uint_bytes_array)
 {
     run_fuzz("uint-bytes-array", {
-        { "single values", [](uint64_t) { verify_uint_bytes_array<1>(max_input_size); }, true },
-        { "pairs", [](uint64_t) { verify_uint_bytes_array<2>(max_input_size); }, true },
+        { "verify", [](uint64_t i) {
+            if (i % 2 == 0) verify_uint_bytes_array<1>(max_input_size);
+            else verify_uint_bytes_array<2>(max_input_size);
+        }, true },
     }, fuzz_iterations(), &max_input_size, min_fuzz_input_size);
 }
 
@@ -984,6 +1043,13 @@ TEST(test_data_structures, pred_succ_block)
         { "verify", [](uint64_t) { verify_pred_succ_block(gen,
             uint64_t(size_factor_pred_succ_block * double(max_input_size))); }, true },
     }, fuzz_iterations(num_iterations_pred_succ_block), &max_input_size, min_fuzz_input_size);
+}
+
+TEST(test_data_structures, lcp_interval_minima)
+{
+    run_fuzz("lcp-interval-minima", {
+        { "verify", [](uint64_t) { verify_lcp_interval_minima(gen); }, true },
+    }, fuzz_iterations(num_iterations_lcp_interval_minima), nullptr, 0);
 }
 
 // packed_bit_fields stores bit-fields at the bit positions of the bit-fields of a packed struct of GCC and clang on an

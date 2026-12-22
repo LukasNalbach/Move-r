@@ -130,6 +130,8 @@ inline std::string reverse_complement(const std::string& s)
 /** @brief the result of scan_fasta */
 struct fasta_scan_t : pfp_rlbwt::fasta_scan {
     fasta_sequence_data data; // the names and the start positions of the sequences
+    // [0..f-1] the number of sequences of the i-th of the f files, in the order in which they are concatenated
+    std::vector<uint64_t> file_num_sequences;
 };
 
 /**
@@ -281,7 +283,9 @@ inline fasta_scan_t scan_fasta(const std::vector<std::string>& in_paths,
         .progress = progress };
 
     for (const std::string& in_path : in_paths) {
+        const uint64_t num_sequences_before = seq_names.size();
         pfp_rlbwt::fasta_scan file = scan_fasta_file(in_path, transform, prm, result.text_size, seq_starts, seq_names);
+        result.file_num_sequences.push_back(seq_names.size() - num_sequences_before);
         for (uint64_t c = 0; c < result.freq.size(); c++) result.freq[c] += file.freq[c];
         result.text_size += file.text_size;
         if (prm.sample_period != 0) result.samples = std::move(file.samples);

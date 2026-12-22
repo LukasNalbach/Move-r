@@ -34,12 +34,16 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <iomanip>
 #include <limits>
 #include <random>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -528,12 +532,18 @@ inline constexpr uint64_t max_model_tau = 2;
 inline constexpr uint64_t forbidden_rule_inverse_probability = 6;
 // the smallest threshold of a random score is 10^-max_score_exponent
 inline constexpr double max_score_exponent = 2;
-// a substitution has no factor in a random score with probability 1 / missing_factor_inverse_probability
+// a substitution, an insertion or a deletion has no factor in a random score with probability 1 / missing_factor_inverse_probability
 inline constexpr uint64_t missing_factor_inverse_probability = 8;
+/* a random score whose factors set the costs of the insertions and the deletions has fewer than max_scored_gaps of them
+   in a valid alignment (see random_score) */
+inline constexpr uint64_t max_scored_gaps = 3;
 // a random error model has the options -iupac and -qual with probability 1 / model_flag_inverse_probability each
 inline constexpr uint64_t model_flag_inverse_probability = 4;
 // a cost rule has symbols for operations that do not allow them with probability 1 / invalid_symbols_inverse_probability
 inline constexpr uint64_t invalid_symbols_inverse_probability = 16;
+/* a random error model has a cost rule and a counter of gap openings in a range of positions with probability
+   1 / opening_rule_inverse_probability each (see random_opening_rules) */
+inline constexpr uint64_t opening_rule_inverse_probability = 2;
 
 // the characters with a meaning in the rules of an error model (see parse_apm_cost_rule): they are not drawn as symbols
 inline constexpr std::string_view model_syntax_symbols = ",@/";
@@ -585,7 +595,7 @@ struct model_range_t {
 
 /**
  * @brief a rule of an error model as the value of an option of the command line (see apm_query_cli_t::apm_model): a
- *        cost rule (-cost), a counter (-max) or a symbol class (-class)
+ *        cost rule (-cost), a counter (-max-ops) or a symbol class (-match)
  */
 struct model_rule_t {
     enum kind_t : uint64_t { _cost, _counter, _class, _num_kinds };
@@ -593,12 +603,12 @@ struct model_rule_t {
     kind_t kind = _cost;
     uint8_t ops = 0; // the operations of a cost rule or a counter (a mask of apm_op_t)
     uint64_t value = 0; // the cost of a cost rule (apm_forbidden: inf) or the bound of a counter
-    model_range_t range;
-    std::string from; // the symbols of P of a cost rule or a class
-    std::string to; // the text symbols of a cost rule or a class
+    model_range_t range {};
+    std::string from {}; // the symbols of P of a cost rule or a class
+    std::string to {}; // the text symbols of a cost rule or a class
 
     // returns the option of the rule
-    std::string option() const { return kind == _cost ? "-cost" : (kind == _counter ? "-max" : "-class"); }
+    std::string option() const { return kind == _cost ? "-cost" : (kind == _counter ? "-max-ops" : "-match"); }
 
     // returns the value of the option (see parse_apm_cost_rule, parse_apm_counter and parse_apm_class)
     std::string text() const
@@ -695,11 +705,45 @@ inline std::string random_symbol_set(const std::string& symbols, bool allow_empt
 }
 
 /**
+ * @brief returns random rules of gap openings for a pattern of length m: with probability 1 /
+ *        opening_rule_inverse_probability each, a cost rule with a cost in [1, max_model_cost] and a counter with a
+ *        bound in [0, max_model_counter], each in a random position or interval (see random_model_range)
+ * @param m the pattern length
+ * @param gen random number generator
+ */
+template <typename gen_t>
+inline std::vector<model_rule_t> random_opening_rules(uint64_t m, gen_t& gen)
+{
+    auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+    std::vector<model_rule_t> rules;
+
+    // returns a random position or interval
+    auto random_range = [&] {
+        model_range_t range = random_model_range(m, gen);
+        range.form = std::bernoulli_distribution()(gen) ? model_range_t::_position : model_range_t::_interval;
+        return range;
+    };
+
+    if (gen() % opening_rule_inverse_probability == 0) {
+        rules.push_back({ .kind = model_rule_t::_cost, .ops = APM_OPEN, .value = uniform(1, max_model_cost),
+            .range = random_range() });
+    }
+
+    if (gen() % opening_rule_inverse_probability == 0) {
+        rules.push_back({ .kind = model_rule_t::_counter, .ops = APM_OPEN, .value = uniform(0, max_model_counter),
+            .range = random_range() });
+    }
+
+    return rules;
+}
+
+/**
  * @brief returns a random error model for a pattern of length m: up to max_model_rules cost rules, counters (or many,
- *        see many_counters_inverse_probability) and classes in random order with random operations, costs, bounds and
- *        ranges (see random_model_range) and symbol sets drawn from symbols; the symbols of a cost rule are drawn only
- *        for the operations that allow them, except with probability 1 / invalid_symbols_inverse_probability; -iupac
- *        and -qual with probability 1 / model_flag_inverse_probability each and a tau in [0, max_model_tau]
+ *        see many_counters_inverse_probability) and classes with random operations, costs, bounds and ranges (see
+ *        random_model_range) and symbol sets drawn from symbols, and rules of gap openings in ranges (see
+ *        random_opening_rules), in random order; the symbols of a cost rule are drawn only for the operations that
+ *        allow them, except with probability 1 / invalid_symbols_inverse_probability; -iupac and -qual with
+ *        probability 1 / model_flag_inverse_probability each and a tau in [0, max_model_tau]
  * @param symbols the symbols the symbol sets are drawn from (without the characters of model_syntax_symbols)
  * @param m the pattern length
  * @param gen random number generator
@@ -748,6 +792,7 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
         }
     }
 
+    for (model_rule_t& rule : random_opening_rules(m, gen)) model.rules.push_back(std::move(rule));
     std::shuffle(model.rules.begin(), model.rules.end(), gen);
     model.iupac = gen() % model_flag_inverse_probability == 0;
     model.quality = gen() % model_flag_inverse_probability == 0;
@@ -755,23 +800,38 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
     return model;
 }
 
+// the factors of the insertions and the deletions of a random score (see random_score)
+enum score_gaps_t : uint64_t {
+    _gaps_none,   // no factors (the score of a Hamming distance query)
+    _gaps_guide,  // factors relative to a guide at position 0, which only restrict the alignments (as with -crispr)
+    _gaps_pattern // factors relative to the pattern, which set the costs of the insertions and the deletions
+};
+
 /**
  * @brief returns a random score with a random threshold in [10^-max_score_exponent, 1]: with probability 1/4 the CFD or
  *        the MIT score, else a product of random factors or such a score with the further divisors of the MIT score (see
- *        apm_score_kind_t); the random factors are at most a random largest one, and each substitution of a symbol of the
- *        read by one of symbols has no factor with probability 1 / missing_factor_inverse_probability
+ *        apm_score_kind_t); the random factors are at most a random largest one, and each substitution, insertion or
+ *        deletion of a symbol of the read or of symbols has no factor with probability 1 /
+ *        missing_factor_inverse_probability
  * @param read the pattern as it is read
  * @param symbols the text symbols
  * @param gen random number generator
+ * @param gaps the factors of the insertions and the deletions (see apm_score_t::bulge_factors): with _gaps_guide, they
+ *        are in [0, 1), and the score is never the CFD or the MIT score; with _gaps_pattern, the score is never the MIT
+ *        score, each factor of an insertion or a deletion is below the threshold to the power of 1 / max_scored_gaps
+ *        (the CFD score then has a threshold above its largest such factor to this power), and a product of random
+ *        factors is read from the lines of a score file with its printable symbols (see parse_apm_score)
  */
 template <typename gen_t>
-inline apm_score_t random_score(std::string_view read, const std::vector<uint8_t>& symbols, gen_t& gen)
+inline apm_score_t random_score(std::string_view read, const std::vector<uint8_t>& symbols, gen_t& gen,
+    score_gaps_t gaps = _gaps_none)
 {
     auto real = [&](double max) { return std::uniform_real_distribution<double>(0, max)(gen); };
-    const bool mit = std::bernoulli_distribution()(gen);
+    const bool mit = std::bernoulli_distribution()(gen) && gaps != _gaps_pattern;
+    auto has_factor = [&] { return gen() % missing_factor_inverse_probability != 0; };
     apm_score_t score;
 
-    if (gen() % 4 == 0) {
+    if (gaps != _gaps_guide && gen() % 4 == 0) {
         score = parse_apm_score(mit ? "mit" : "cfd");
     } else {
         score.kind = mit ? APM_SCORE_MIT : APM_SCORE_PRODUCT;
@@ -779,13 +839,53 @@ inline apm_score_t random_score(std::string_view read, const std::vector<uint8_t
 
         for (uint64_t i = 0; i < read.size(); i++) {
             for (uint8_t c : symbols) {
-                if (char(c) == read[i] || gen() % missing_factor_inverse_probability == 0) continue;
+                if (char(c) == read[i] || !has_factor()) continue;
                 score.factors.push_back(apm_score_factor_t { i, read[i], char(c), real(largest_factor) });
             }
         }
     }
 
+    if (gaps == _gaps_pattern && score.kind == APM_SCORE_CFD) {
+        double largest_gap_factor = 0;
+        for (const apm_score_factor_t& factor : score.bulge_factors) largest_gap_factor = std::max(largest_gap_factor, factor.factor);
+        score.min_score = 1 - real(1 - std::pow(largest_gap_factor, max_scored_gaps));
+        return score;
+    }
+
     score.min_score = std::pow(10, -real(max_score_exponent));
+    if (gaps == _gaps_none) return score;
+    if (gaps == _gaps_guide) score.guide_offset = 0;
+    const double largest_gap_factor = gaps == _gaps_guide ? 1 : std::pow(score.min_score, 1.0 / max_scored_gaps);
+
+    for (uint64_t i = 0; i < read.size(); i++) {
+        if (has_factor()) score.bulge_factors.push_back({i, read[i], '-', real(largest_gap_factor)});
+
+        for (uint8_t c : symbols) {
+            if (c != '-' && has_factor()) score.bulge_factors.push_back({i, '-', char(c), real(largest_gap_factor)});
+        }
+    }
+
+    if (gaps != _gaps_pattern || score.kind != APM_SCORE_PRODUCT) return score;
+
+    /* the product of the factors relative to P is read as from a file (see parse_apm_score): its lines are the factors
+       whose symbols are printable, and a dash only denotes a gap */
+    std::ostringstream file;
+    file << std::setprecision(std::numeric_limits<double>::max_digits10);
+    auto is_written = [](char c) { return std::isgraph(std::bit_cast<uint8_t>(c)) != 0; };
+
+    for (const apm_score_factor_t& factor : score.factors) {
+        if (!is_written(factor.from) || !is_written(factor.to) || factor.to == '-') continue;
+        file << factor.pos << ' ' << factor.from << ' ' << factor.to << ' ' << factor.factor << '\n';
+    }
+
+    for (const apm_score_factor_t& factor : score.bulge_factors) {
+        if (is_written(factor.from) && is_written(factor.to)) file << factor.pos << ' ' << factor.from << ' ' << factor.to << ' ' << factor.factor << '\n';
+    }
+
+    std::istringstream lines(file.str());
+    score.bulge_factors.clear();
+    score.factors.clear();
+    if (!file.str().empty()) score.factors = read_apm_score_factors(lines, "the random score", &score.bulge_factors);
     return score;
 }
 
@@ -810,8 +910,8 @@ inline std::string randomly_changed_value(std::string value, gen_t& gen)
 /**
  * @brief returns whether the value of an option of an error model is valid by the grammar of the rules (see
  *        parse_apm_cost_rule, parse_apm_counter, parse_apm_class and parse_apm_value): -cost "<ops>=<cost>[@<range>]
- *        [/<from>,<to>]" with a cost of at most apm_forbidden, -max "<ops>=<bound>[@<range>]" with a bound of at most
- *        apm_max_counter_bound, -class "<from>,<to>[@<range>]" and -tau "auto", "inf" or a number
+ *        [/<from>,<to>]" with a cost of at most apm_forbidden, -max-ops "<ops>=<bound>[@<range>]" with a bound of at most
+ *        apm_max_counter_bound, -match "<from>,<to>[@<range>]" and -tau "auto", "inf" or a number
  * @param option the option
  * @param value its value
  */
@@ -830,8 +930,8 @@ inline bool is_valid_model_value(const std::string& option, const std::string& v
 
     std::smatch match;
     if (option == "-cost") return std::regex_match(value, match, cost_rule) && number(match) <= apm_forbidden;
-    if (option == "-max") return std::regex_match(value, match, counter) && number(match) <= apm_max_counter_bound;
-    if (option == "-class") return std::regex_match(value, symbol_class);
+    if (option == "-max-ops") return std::regex_match(value, match, counter) && number(match) <= apm_max_counter_bound;
+    if (option == "-match") return std::regex_match(value, symbol_class);
     if (option == "-tau") return std::regex_match(value, tau);
     return true;
 }
@@ -847,8 +947,8 @@ inline apm_model_t parse_model_options(const std::vector<std::pair<std::string, 
 
     for (const auto& [option, value] : options) {
         if (option == "-cost") model.costs.push_back(parse_apm_cost_rule(value));
-        else if (option == "-max") model.counters.push_back(parse_apm_counter(value));
-        else if (option == "-class") model.classes.push_back(parse_apm_class(value));
+        else if (option == "-max-ops") model.counters.push_back(parse_apm_counter(value));
+        else if (option == "-match") model.classes.push_back(parse_apm_class(value));
         else if (option == "-tau") model.tau = value == "auto" ? 0 : uint16_t(parse_apm_value(value, "tau"));
         else if (option == "-iupac") model.iupac = true;
         else if (option == "-qual") model.quality = true;
@@ -866,6 +966,132 @@ inline std::string random_quality(uint64_t m, gen_t& gen)
     std::string quality(m, '!');
     for (char& c : quality) c = char('!' + std::uniform_int_distribution<uint64_t>(0, max_model_quality)(gen));
     return quality;
+}
+
+// ############################# CRISPR-LIKE QUERIES #############################
+
+// the base of the runs after the planted copies of a guide, and of half of the symbols of a random PAM
+inline constexpr char pam_run_base = 'G';
+// the largest length of a random PAM (see random_crispr_query)
+inline constexpr uint64_t max_random_pam_length = std::string_view("NGG").size();
+// the largest length of a run of pam_run_base after a planted copy of a guide
+inline constexpr uint64_t max_pam_run_length = 2 * max_random_pam_length;
+
+/**
+ * @brief returns a random guide of DNA bases with a log-uniform length in [1, apm_score_tables::guide_length]
+ */
+template <typename gen_t>
+inline std::string random_guide(gen_t& gen)
+{
+    std::string guide(random_log_uniform_size(1, apm_score_tables::guide_length, gen), dna_bases[0]);
+    for (char& c : guide) c = dna_bases[std::uniform_int_distribution<uint64_t>(0, dna_bases.size() - 1)(gen)];
+    return guide;
+}
+
+/**
+ * @brief returns a text of n DNA bases with planted copies of a guide: random bases (at most as many as the guide has),
+ *        then a copy of the guide with up to max_model_counter random substitutions, insertions and deletions,
+ *        followed by a run of pam_run_base of a random length in [0, max_pam_run_length] (with probability 1/2, the
+ *        reverse complement of the copy and the run), and so on
+ * @tparam inp_t container of the text (one byte per symbol)
+ * @param guide the guide
+ * @param n the length of the text
+ * @param gen random number generator
+ */
+template <typename inp_t, typename gen_t>
+inline inp_t planted_guide_text(const std::string& guide, uint64_t n, gen_t& gen)
+{
+    auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+    auto random_base = [&] { return dna_bases[uniform(0, dna_bases.size() - 1)]; };
+    std::string text;
+
+    while (text.size() < n) {
+        for (uint64_t x = uniform(0, guide.size()); x > 0; x--) text += random_base();
+        std::string copy = guide;
+
+        for (uint64_t x = uniform(0, max_model_counter); x > 0; x--) {
+            const uint64_t pos = uniform(0, copy.size() - 1);
+            // 0: deletion, 1: insertion, 2: substitution (also if the deletion is not possible)
+            const uint64_t edit_type = gen() % 3;
+
+            if (edit_type == 0 && copy.size() > 1) copy.erase(pos, 1);
+            else if (edit_type == 1)               copy.insert(copy.begin() + pos, random_base());
+            else                                   copy[pos] = random_base();
+        }
+
+        copy.append(uniform(0, max_pam_run_length), pam_run_base);
+        text += std::bernoulli_distribution()(gen) ? copy : reverse_complement(copy);
+    }
+
+    text.resize(n);
+    return inp_t(text.begin(), text.end());
+}
+
+/**
+ * @brief returns the positions of a PAM in a read of a guide and the PAM: :<length> if the PAM precedes the guide, else
+ *        -<length>:
+ * @param length the length of the PAM
+ * @param pam_first whether the PAM precedes the guide
+ */
+inline model_range_t pam_range_of(uint64_t length, bool pam_first)
+{
+    model_range_t range;
+    range.form = model_range_t::_interval;
+    range.beg = pam_first ? 0 : -int64_t(length);
+    range.end = int64_t(length);
+    range.has_beg = !pam_first;
+    range.has_end = pam_first;
+    return range;
+}
+
+/**
+ * @brief a CRISPR-like query (see apply_crispr_options): a read of a guide and a PAM of random IUPAC codes, the rules
+ *        -iupac, no errors in the PAM, at most s substitutions, b insertions and b deletions, rules of gap openings in
+ *        ranges (see random_opening_rules), and the cost bound s + b plus the cost of the cost rule of gap openings
+ */
+struct crispr_query_t {
+    std::string pattern; // the read, or its reverse complement on the reverse strand (the pattern as it is searched)
+    random_model_t model; // the rules
+    uint64_t bound = 0; // s + b plus the cost of the cost rule of gap openings (0 without it)
+    bool pam_last = false; // whether the PAM is at the end of pattern (else at its start)
+};
+
+/**
+ * @brief returns a random CRISPR-like query of a guide: the PAM has a length in [1, max_random_pam_length], each of its
+ *        symbols is pam_run_base or (with probability 1/2) a random IUPAC code, it follows the guide or (with
+ *        probability 1/2) precedes it, and s and b are drawn from [0, max_model_counter]
+ * @param guide the guide
+ * @param reverse_strand whether the pattern is the reverse complement of the read
+ * @param gen random number generator
+ */
+template <typename gen_t>
+inline crispr_query_t random_crispr_query(const std::string& guide, bool reverse_strand, gen_t& gen)
+{
+    auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+    std::string pam(uniform(1, max_random_pam_length), pam_run_base);
+    for (char& c : pam) if (std::bernoulli_distribution()(gen)) c = iupac_symbols[uniform(0, iupac_symbols.size() - 1)];
+    const bool pam_first = std::bernoulli_distribution()(gen);
+    const std::string read = pam_first ? pam + guide : guide + pam;
+    const uint64_t s = uniform(0, max_model_counter), b = uniform(0, max_model_counter);
+
+    crispr_query_t query;
+    query.pattern = reverse_strand ? reverse_complement(read) : read;
+    query.bound = s + b;
+    query.pam_last = pam_first == reverse_strand;
+    query.model.iupac = true;
+    query.model.rules = {
+        { .kind = model_rule_t::_cost, .ops = APM_SUB | APM_INS | APM_DEL, .value = apm_forbidden,
+            .range = pam_range_of(pam.size(), pam_first) },
+        { .kind = model_rule_t::_counter, .ops = APM_SUB, .value = s },
+        { .kind = model_rule_t::_counter, .ops = APM_INS, .value = b },
+        { .kind = model_rule_t::_counter, .ops = APM_DEL, .value = b } };
+
+    for (model_rule_t& rule : random_opening_rules(read.size(), gen)) {
+        if (rule.kind == model_rule_t::_cost) query.bound += rule.value;
+        query.model.rules.push_back(std::move(rule));
+    }
+
+    return query;
 }
 
 #endif // MOVE_R_TESTS_TEST_PATTERNS_HPP

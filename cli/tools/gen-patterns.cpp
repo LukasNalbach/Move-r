@@ -62,7 +62,7 @@ struct gen_patterns_cli_t {
     std::string forbidden; // <forbidden>: the bytes no pattern contains
     uint64_t seed = 0; // -seed: the seed of the random number generator (0: a random seed)
     bool fasta = false; // -fasta: whether the patterns are drawn from the text of a FASTA file
-    std::string fasta_alphabet = "ACGT"; // -A
+    std::string fasta_alphabet = "ACGT"; // -alphabet
 };
 
 /**
@@ -83,9 +83,10 @@ void print_help(std::ostream& out)
     h.option("<forbidden>", "a string (default: empty)", "the bytes no pattern contains");
     h.group("input");
     h.option("-fasta <mode>", "on | off (default: off)", "on: the patterns are drawn from the text that the build "
-        "modes index in their FASTA mode (the header lines removed, each run of symbols outside the alphabet of -A "
+        "modes index in their FASTA mode (the header lines removed, each run of symbols outside the alphabet of -alphabet "
         "replaced by one separator symbol) and contain no separator symbol");
-    h.option_fasta_alphabet(defaults.fasta_alphabet);
+    h.option("-alphabet <symbols>", "a string of symbols (default: " + defaults.fasta_alphabet + ")",
+        "with -fasta on: the symbols kept verbatim");
     h.group("what is computed");
     h.option("-seed <seed>", "integer in [0, " + std::to_string(std::numeric_limits<uint32_t>::max()) + "] (default: "
         + std::to_string(defaults.seed) + ")", "the seed of the random number generator (0: a random seed)");
@@ -110,10 +111,10 @@ int main(int argc, char** argv)
                 const std::string mode = args.value(s);
                 if (mode != "on" && mode != "off") throw usage_error("-fasta expects on or off");
                 cli.fasta = mode == "on";
-            } else if (s == "-A") {
+            } else if (s == "-alphabet") {
                 cli.fasta_alphabet = args.value(s);
                 if (cli.fasta_alphabet.find(fasta_separator_symbol) != std::string::npos)
-                    throw usage_error("-A must not contain the separator symbol");
+                    throw usage_error("-alphabet must not contain the separator symbol");
             } else {
                 throw unknown_option(s);
             }

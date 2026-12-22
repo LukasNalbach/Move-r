@@ -103,8 +103,9 @@ int move_r_extract_bwt(int argc, char** argv)
 int move_r_extract_rlbwt(int argc, char** argv)
 {
     return run_move_r_extract(argc, argv, move_r_extract_mode("extract-rlbwt", move_r_extract_rlbwt_description,
-        std::string(rlbwt_file_format) + " Present fields: sa-beg with -s locate-one, locate-move or locate-rlzsa, "
-            "sa-end with locate-move."),
+        std::string(rlbwt_file_format) + " Present fields: sa-beg with -s locate-move, locate-rlzsa and the locate "
+            "supports ending in -lcp, sa-end with locate-move and the locate supports ending in -lcp, "
+            "lcp-beg and lcp-min with the supports ending in -lcp."),
         every_index_provides, [](const auto& index, const extract_cli_t& cli) {
             write_rlbwt(index, cli.path_output_file, cli.num_threads, true);
         });

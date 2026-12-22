@@ -61,6 +61,7 @@ struct query_cli_t {
     bool locate = true; // move-rb locate (else move-rb count)
     query_options_t options; // -p, -o, -m
     apm_query_cli_t apm; // the options of the approximate queries (see read_apm_query_option)
+    bool documents = false; // -docs (move-rb locate)
     std::vector<std::string> options_given; // the options given, in their order (for the warning without <patterns_file>)
     std::string path_index_file; // <index_file>
     std::string path_patterns_file; // <patterns_file>; empty: the queries are read from stdin
@@ -85,7 +86,7 @@ void print_help(std::ostream& out)
     }
 
     h.group("arguments");
-    h.option("<index_file>", "", locate ? "an index built with move-rb build (not with -s count or locate-one)"
+    h.option("<index_file>", "", locate ? "an index built with move-rb build (not with -s count)"
         : "an index built with move-rb build");
     h.option("<patterns_file>", "", patterns_file_help
         + (locate ? " (with -sam, the name of a pattern becomes QNAME and its FASTQ qualities become QUAL)" : "")
@@ -104,6 +105,13 @@ void print_help(std::ostream& out)
     h.option("-o <file>", "a path", std::string("write one line \"<name>\\t<count>\" per pattern") +
         (locate ? ", followed by \"\\t<position>:<length>:<errors>\" per occurrence" : ""));
     print_apm_output_options(h, locate, "move-rb build in the FASTA mode");
+
+    if (locate) {
+        h.option("-docs", "", "write the documents containing each pattern instead of its occurrences, one line "
+            "\"<name>\\t<count>\\t<documents>\\t<names>\" per pattern (names separated by commas); the documents are "
+            "the records of the FASTA input, or its input files if the index was built with -docs-per-file");
+    }
+
     h.group("execution");
     h.option_threads();
     h.group("measurement");
@@ -137,7 +145,8 @@ void read_option(cli_arguments& args, const std::string& option)
 {
     cli.options_given.push_back(option);
     if (read_query_option(args, option, cli.options, _option_threads | _option_output | _option_measurement)) return;
-    if (!read_apm_query_option(args, option, cli.apm)) throw unknown_option(option);
+    if (cli.locate && option == "-docs") cli.documents = true;
+    else if (!read_apm_query_option(args, option, cli.apm)) throw unknown_option(option);
 }
 
 // ############################# INTERACTIVE MODE #############################
@@ -297,6 +306,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
 {
     // true <=> the index supports locating all occurrences of a pattern
     constexpr bool can_locate = move_rb<support>::supports_multiple_locate;
+    constexpr std::string_view cannot_locate = "error: this index cannot locate (it was built with -s count)";
     const uint64_t space = line.find(' ');
     const std::string command = line.substr(0, space);
     const std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
@@ -349,7 +359,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
             if (num_printed < occ.size()) std::cout << " ... (" << format_number(occ.size() - num_printed) << " more)";
             std::cout << std::endl;
         } else {
-            std::cout << "error: this index cannot locate (it was built with -s count or locate-one)" << std::endl;
+            std::cout << cannot_locate << std::endl;
         }
 
         return;
@@ -398,8 +408,8 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
             std::vector<aprx_occ_t<CIGAR>> occ;
             const distance_metric_t metric = command == "hamming-locate" ? HAMMING_DISTANCE : EDIT_DISTANCE;
             const std::vector<cigar_t<uint8_t>> cigars = index.template locate<CIGAR>(pattern, scheme, metric, occ);
-            if (metric == EDIT_DISTANCE) filter_edit_distance_occurrences(occ, max_errors);
             ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
+            if (metric == EDIT_DISTANCE) filter_edit_distance_occurrences(occ, max_errors);
             const uint64_t num_printed = max_printed == 0 ? occ.size() : std::min<uint64_t>(occ.size(), max_printed);
             print_answer_count(occ.size(), start);
             std::cout << (occ.empty() ? "" : ":") << std::endl;
@@ -415,7 +425,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
 
             if (num_printed < occ.size()) std::cout << "   ... (" << format_number(occ.size() - num_printed) << " more)" << std::endl;
         } else {
-            std::cout << "error: this index cannot locate (it was built with -s count or locate-one)" << std::endl;
+            std::cout << cannot_locate << std::endl;
         }
 
         return;
@@ -451,10 +461,17 @@ void run_queries(direct_ifstream& index_file)
         return;
     }
 
+    document_structures owned; // -docs: the documents of the records, if the index stores none
+    const document_map* documents = nullptr;
+
+    if (cli.documents) {
+        documents = &query_documents(index.documents(), index.seq_data(), cli.path_index_file, owned).documents();
+    }
+
     const apm_query_run_t run { .options = cli.options, .output_file = cli.output_file,
         .path_index_file = cli.path_index_file, .path_patterns_file = cli.path_patterns_file,
         .built_with = "move-rb build in the FASTA mode",
-        .measurement_name = "move_rb_" + std::string(move_r_support_name(support)) };
+        .measurement_name = "move_rb_" + std::string(move_r_support_name(support)), .documents = documents };
     auto log_sizes = [&](std::ostream& out) { index.log_data_structure_sizes(out); };
 
     if (!cli.locate) {
@@ -501,8 +518,10 @@ int run_query(int argc, char** argv, bool locate)
         require_readable(index_file, cli.path_index_file);
         const move_r_support support = read_move_rb_support(index_file);
 
-        if ((support == _count || support == _locate_one) && locate && !cli.path_patterns_file.empty())
-            throw std::runtime_error(cli.path_index_file + " cannot locate (it was built with -s count or locate-one)");
+        if (locate && !cli.path_patterns_file.empty() && support == _count) {
+            throw std::runtime_error(cli.path_index_file + " cannot locate (it was built with -s count): locate needs -s "
+                "locate-move or locate-rlzsa");
+        }
 
         if (!cli.path_patterns_file.empty()) {
             open_output_file(cli.output_file, cli.options.path_output_file);

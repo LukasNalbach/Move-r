@@ -208,7 +208,7 @@ void move_rb<support>::build(
     if (st.reads_input_file && !st.file_input) remove_temporary_input(st.input_file_name);
     if (st.file_input) drop_from_page_cache(st.input_file_name, true);
     restore_input(st);
-    if (st.params.documents != nullptr) _docs = document_array(*st.params.documents);
+    if (st.params.documents != nullptr) _docs = document_structures(*st.params.documents);
 
     // the context tables are built last, they are computed with searches in the index
     if (st.params.context_table_share > 0) build_context_tables_phase(st);

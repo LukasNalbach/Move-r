@@ -43,6 +43,7 @@
 #include <vector>
 
 #include <omp.h>
+#include <misc/threads.hpp>
 
 #include <misc/cli_help.hpp>
 #include <misc/files.hpp>
@@ -64,7 +65,7 @@ struct extract_cli_t {
     std::string path_index_file; // <index_file>
     std::string path_output_file; // <output_file>
     bool reversed = false; // -rev: the output is written for the reversed text
-    uint64_t num_threads = omp_get_max_threads(); // -p
+    uint64_t num_threads = num_allowed_cpus(); // -p
 };
 
 /** @brief what an extract mode writes and what it reads (for its help) */

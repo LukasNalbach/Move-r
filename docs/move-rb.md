@@ -15,6 +15,7 @@ shows the line the statement prints, `// ~> x` an output that depends on the bui
 - [Search contexts: extension, locate](#search-contexts-extension-locate)
 - [Enumerating extensions](#enumerating-extensions)
 - [BWT, suffix array and text](#bwt-suffix-array-and-text)
+- [MEMs, MUMs and matching statistics](#mems-mums-and-matching-statistics)
 - [Approximate pattern matching](#approximate-pattern-matching)
 - [Documents](#documents)
 
@@ -220,6 +221,74 @@ int main()
 }
 ```
 
+## MEMs, MUMs and matching statistics
+
+A MEM (maximal exact match) of P is a substring of P that occurs in T and cannot be extended to the left or right
+without losing its occurrences in T; a MUM is a MEM that occurs once in T and once in P. `report_long_mems` and
+`report_mums` (header `move_r/mems/mems.hpp`) report the MEMs and MUMs of at least a minimum length with extensions
+only; the batched `report_long_mems` searches several patterns alternately, also reports the k-MEMs, and with the
+parameter `report_position` reports the matching statistics: for each position i of P, the longest substring of P that
+ends at i and occurs in T.
+
+```cpp
+#include <move_rb/move_rb.hpp>
+#include <move_r/mems/mems.hpp>
+
+int main()
+{
+    using index_t = move_rb<_locate_move>;
+    index_t index("the quick brown fox");
+    std::string P = "a quick brown cat";
+
+    // MEMs of length at least 3 with one occurrence each
+    report_long_mems(index, P, 3, [&](uint64_t pos, uint64_t len, auto& ctx) {
+        std::cout << ctx.locate_phase().locate()[0] << std::endl; // -> 3
+    });
+
+    // MUMs of length at least 5 (unique_in_text_only = true: unique only in T)
+    report_mums(index, P, 5, [&](uint64_t pos, uint64_t len, const auto&) {
+        std::cout << pos << "," << len << std::endl; // -> 1,13
+    });
+
+    // k-MEMs for k = 2 of several patterns, 2 patterns processed alternately:
+    // the substrings that occur at least twice and cannot be extended without
+    // occurring fewer than 2 times
+    index_t index_2("abracadabra");
+    std::vector<std::string> patterns = { "abrax", "xcabra" };
+    report_long_mems<COUNT>(index_2, patterns, 2,
+        [&](uint64_t j, uint64_t pos, uint64_t len, const auto& ctx) {
+            std::cout << j << ":" << patterns[j].substr(pos, len) << "|"
+                      << ctx.num_occ() << " "; },
+        [](uint64_t j) {}, 2, (const kmer_context_table<index_t>*) nullptr,
+        nullptr, 2);
+    std::cout << std::endl; // -> 0:abra|2 1:abra|2
+}
+```
+
+For DNA, with a table of the search contexts of all strings over A, C, G, T up to a length k (`kmer_context_table`,
+header `move_r/mems/kmer_context_table.hpp`), the batched `report_long_mems` starts each search with one lookup.
+
+```cpp
+#include <move_rb/move_rb.hpp>
+#include <move_r/mems/mems.hpp>
+
+int main()
+{
+    move_rb<_count> index("ACGTACGTTGACCAGTACGATTACA");
+    // all strings of length 1 to 4, 1 thread
+    kmer_context_table table(index, 4, 1);
+    // ~> 4 10880
+    std::cout << table.k() << " " << table.size_in_bytes() << std::endl;
+
+    std::vector<std::string> reads = { "TTACGTACGA", "GGGG" };
+    report_long_mems<COUNT>(index, reads, 4,
+        [&](uint64_t j, uint64_t pos, uint64_t len, const auto& ctx) {
+            std::cout << j << ":" << pos << "," << len << " "; },
+        [](uint64_t j) {}, 2, &table);
+    std::cout << std::endl; // -> 0:0,4 0:1,5 0:2,7 0:4,6
+}
+```
+
 ## Approximate pattern matching
 
 The occurrences of P with at most k errors under the Hamming distance (substitutions) or the edit distance
@@ -295,19 +364,47 @@ int main()
 }
 ```
 
-Instead of unit costs, an error model (header `move_rb/apm/model/model.hpp`) can be used: costs of
-substitutions, insertions, deletions and gap openings per range of P and per symbol, upper bounds on the number of
-operations in a range, symbol classes and IUPAC codes. It is compiled for a pattern; the cost of an occurrence is
-reported as its error count.
+Instead of unit costs, an error model (header `move_rb/apm/model/model.hpp`) can be used: costs of substitutions,
+insertions, deletions and gap openings (at the first operation of a gap) per range of P and per symbol, upper bounds on
+the number of operations in a range, symbol classes and IUPAC codes. It is compiled for a pattern; the cost of an
+occurrence is reported as its error count. With the edit distance, `locate` reports the occurrences of a model in
+increasing order of their positions: if no error is possible at the last symbol of P (`apm_costs_t::exact_last`, e.g.
+with the rule `sid=inf@-1:`), one occurrence for every text position at which a valid alignment ends, with the smallest
+cost of these alignments; else if no error is possible at the first symbol of P (`apm_costs_t::exact_first`), one for
+every position at which a valid alignment starts; otherwise, for every valid alignment, an occurrence with at most its
+cost that starts at most 2e + 1 positions away from it, where e is `apm_costs_t::max_errors()`.
 
 A model can also have a score in [0, 1] (`apm_score_t`), which multiplies one factor per substitution, by its position
-in P and its symbols: `parse_apm_score` reads the published factors of the CFD score (`cfd`), those of the MIT score
-(`mit`), which also divides by the square of the number of substitutions and by a term of their mean distance, or a
-table of a file. `set_apm_min_score` sets the threshold of the score and returns the cost bound of the search, which
-restricts the product of the factors: a cost is the logarithm of a factor, scaled such that the threshold costs 255,
-the largest cost an occurrence stores, and rounded down. The search then reports the occurrences whose exact score
-reaches the threshold (`apm_costs_t::score_reaches`). A substitution that no factor applies to is not allowed, and the
-score is only supported for the Hamming distance.
+in P and its symbols, and with the edit distance one factor per insertion and per deletion (`bulge_factors`). The factor
+of an insertion (a symbol of P absent from the text) is `(position, symbol of P, '-')` with the position of this symbol,
+and the factor of a deletion (a text symbol absent from P) is `(position, '-', text symbol)` with the position of the
+symbol of P to its right. `parse_apm_score` reads the published factors of the CFD score (`cfd`, with the factors of
+insertions and deletions of Doench et al., Supplementary Table 19), those of the MIT score (`mit`), which also divides
+by the square of the number of substitutions and by a term of their mean distance, or a table of a file, whose lines
+with a dash are factors of insertions and deletions. `set_apm_min_score` sets the threshold of the score and returns the
+cost bound of the search, which restricts the product of the factors: a cost is the logarithm of a factor, scaled such
+that the threshold has the cost 65534, the largest cost an occurrence stores, or with the edit distance 682, the largest
+number of errors of its search, and rounded down. With the edit distance, every factor of an insertion or a deletion
+must have a cost of at least 1 (at most the threshold to the power of 1/682), else `set_apm_min_score` throws, so that a
+valid alignment has at most 682 of them; the cost of a deletion depends on the deleted symbol
+(`apm_costs_t::del(b, r)`). The search then reports the occurrences whose exact score reaches the threshold
+(`apm_costs_t::score_reaches`); with insertions and deletions, the score of an occurrence is the largest score of its
+alignments. An operation that no factor applies to is not allowed.
+
+`apm_score_t::guide_offset` restricts a score to a guide in the pattern: it is the position of the first guide symbol
+in the pattern, and the positions of all factors are counted from there (starting at 0). With `guide_offset`, the
+factors do not set costs (a substitution with a factor has cost 1, an insertion or a deletion has the cost of the
+model), and a substitution or a bulge (an insertion or a deletion) without a factor of at least `min_score` is not
+allowed. The bulge factors can be used with a product score and with the MIT score, whose divisors then also count the
+bulges.
+
+With `-crispr` and `-score cfd`, the CLI uses the bulge factors of Doench et al.; with `-score mit`, it allows no
+bulges. For 20-base guides, a bulge at the first guide position and a DNA bulge after the last guide symbol have factor
+1; they count toward the limit of the bulges. Without `-crispr`, `-score cfd` and `-score <file>` work with `-d edit` at
+the positions of the pattern, and `-score mit` needs `-d hamming`. With a score of insertions and deletions,
+`apm_costs_t::align_with_counters` computes the cheapest valid alignment with a banded dynamic program that stores
+labels of the cost, the counters and the product of the factors in its cells. It reuses the columns of the common prefix of consecutive strings, and the CIGAR is that of the
+cheapest alignment whose score reaches the threshold.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -337,14 +434,15 @@ int main()
 ## Documents
 
 With `documents` (a `document_map`: the starting positions of ranges of the text and the document of each range), an
-index that locates all occurrences (`_locate_move` or `_locate_rlzsa`) stores the documents of the text.
-`document_query` (header `move_rb/documents/documents.hpp`) lists, counts and ranks the documents containing a pattern from
-its occurrences: the occurrences are passed to each query as a function `occurrences`, called as
-`occurrences(report)`, that calls `report(occ)` for every occurrence.
+index that locates all occurrences (`_locate_move` or `_locate_rlzsa`) stores the documents of the text. There is no
+document array: the document of a suffix array position is the document of the text position the suffix array stores
+there. `document_query` (header `move_r/documents/documents.hpp`) lists, counts and ranks the documents containing a
+pattern from its located occurrences: the documents are passed to each query as a function `source`, called as
+`source(report)`, that calls `report(document)` for the document of every occurrence.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
-#include <move_rb/documents/documents.hpp>
+#include <move_r/documents/documents.hpp>
 
 int main()
 {
@@ -358,28 +456,29 @@ int main()
 
     bool occurs;
     auto ctx = index.context_of(std::string("ACG"), occurs);
-    auto occurrences = [&](auto&& report) {
-        ctx.locate_phase().locate(report);
+    // the documents of the occurrences of "ACG"
+    auto source = [&](auto&& report) {
+        ctx.locate_phase().locate([&](uint64_t occ) { report(docs.document_of(occ)); });
     };
     document_query query(index.documents());
 
-    query.list(occurrences, [&](uint64_t d) {
+    query.list_from(source, [&](uint64_t d) {
         std::cout << docs.name(d) << " ";
     });
     std::cout << std::endl; // -> d0 d1 d2
-    std::cout << query.count(occurrences) << std::endl; // -> 3
+    std::cout << query.count_from(source) << std::endl; // -> 3
 
     // the documents with the numbers of occurrences of "TA", and the
     // document with the most occurrences
     auto ctx_ta = index.context_of(std::string("TA"), occurs);
-    auto occurrences_ta = [&](auto&& report) {
-        ctx_ta.locate_phase().locate(report);
+    auto source_ta = [&](auto&& report) {
+        ctx_ta.locate_phase().locate([&](uint64_t occ) { report(docs.document_of(occ)); });
     };
-    query.list_with_frequencies(occurrences_ta, [&](uint64_t d, uint64_t f) {
+    query.list_with_frequencies_from(source_ta, [&](uint64_t d, uint64_t f) {
         std::cout << docs.name(d) << ":" << f << " ";
     });
     std::cout << std::endl; // -> d0:1 d2:1
-    query.top_k(occurrences_ta, 1, [&](uint64_t d, uint64_t f) {
+    query.top_k_from(source_ta, 1, [&](uint64_t d, uint64_t f) {
         std::cout << docs.name(d) << ":" << f << std::endl; // -> d0:1
     });
 }

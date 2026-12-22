@@ -53,14 +53,17 @@ struct query_options_t {
     std::string path_output_file; // -o
     std::string text_name; // the <name> of -m
     direct_ofstream measurement_file; // the <file> of -m
-    bool reverse_complements = false; // the reverse complement of each pattern is searched, too
+    uint64_t num_interleaved = default_num_interleaved; // -batch-size
+    bool reverse_complements = false; // -revcompl
 };
 
 /** @brief the options of query_options_t, as bits of a mask of the options a mode accepts */
 enum query_option_t : uint8_t {
     _option_threads = 1, // -p <threads>
     _option_output = 2, // -o <file>
-    _option_measurement = 4 // -m <file> <name>
+    _option_measurement = 4, // -m <file> <name>
+    _option_interleaved = 8, // -batch-size <k>
+    _option_reverse_complements = 16 // -revcompl
 };
 
 /**
@@ -79,6 +82,10 @@ inline bool read_query_option(cli_arguments& args, const std::string& option, qu
         options.path_output_file = args.value(option);
     } else if (option == "-m" && (accepted & _option_measurement)) {
         read_measurement_option(args, options.measurement_file, options.text_name);
+    } else if (option == "-batch-size" && (accepted & _option_interleaved)) {
+        options.num_interleaved = args.integer(option, 1);
+    } else if (option == "-revcompl" && (accepted & _option_reverse_complements)) {
+        options.reverse_complements = true;
     } else {
         return false;
     }
@@ -93,25 +100,23 @@ inline void set_default_query_threads(query_options_t& options)
 }
 
 /**
- * @brief prints the option -rc <b>
+ * @brief prints the option -batch-size <k>
  * @param h the help printer
- * @param default_on whether the reverse complements are searched by default
- * @param explanation what is done with the reverse complements
  */
-inline void print_reverse_complements_option(help_printer& h, bool default_on, const std::string& explanation)
+inline void print_interleaved_option(help_printer& h)
 {
-    h.option("-rc <b>", std::string("on | off (default: ") + (default_on ? "on" : "off") + ")", explanation);
+    h.option("-batch-size <k>", "integer >= 1 (default: " + std::to_string(default_num_interleaved) + ")",
+        "the number of patterns a thread searches at the same time (interleaved)");
 }
 
 /**
- * @brief prints the option -rc <b> of the modes that search the reverse complement of each pattern as a further
+ * @brief prints the option -revcompl of the modes that search the reverse complement of each pattern as a further
  *        pattern (see pattern_processing_t::reverse_complements)
  * @param h the help printer
  */
 inline void print_reverse_complement_patterns_option(help_printer& h)
 {
-    print_reverse_complements_option(h, false, "also search the reverse complement of each pattern (named "
-        "<name>_rc)");
+    h.option("-revcompl", "", "also search the reverse complement of each pattern (named <name>_rc)");
 }
 
 // ############################# SAM #############################

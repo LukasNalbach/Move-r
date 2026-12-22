@@ -38,9 +38,11 @@
 #include <random>
 #include <sstream>
 
+#include <move_r/mems/matching_statistics.hpp>
 #include <gtest/gtest.h>
 #include <cli/build_cli.hpp>
 #include <move_r/move_r.hpp>
+#include "test-documents.hpp"
 #include "test-references.hpp"
 #include "test-patterns.hpp"
 #include "test-fuzz.hpp"
@@ -65,12 +67,24 @@ inline constexpr uint64_t input_length_per_thread = 2 * move_r_min_symbols_per_t
 inline constexpr uint64_t parallel_input_inverse_probability = 8;
 inline constexpr uint64_t full_size_inverse_probability = 8;
 
+// number of patterns of a matching statistics check
+inline constexpr uint64_t num_ms_patterns = 40;
+// the largest length of a pattern of a matching statistics check (its matches can exceed the width of the LCP minima)
+inline constexpr uint64_t ms_max_pattern_length = 1000;
+// the MEMs of a matching statistics check have a minimum length of at most mems_max_min_length or, in the fragments of
+// the patterns, of at most the k-mer length plus mems_max_min_length
+inline constexpr uint64_t mems_max_min_length = 20;
+// the largest k-mer length, number of bits per k-mer and number of bits set per k-mer of a kmer_filter
+inline constexpr uint64_t max_filter_kmer_length = 64;
+inline constexpr uint64_t max_filter_bits_per_kmer = 16;
+inline constexpr uint64_t max_filter_num_hashes = 10;
+
 /* TEST(test_move_r, index) checks the same support and input type in iterations_per_combination consecutive iterations;
    the input type shifts by one after each round over the num_supports supports, so that every combination of a
    support and an input type occurs in iterations_per_combination * num_supports * num_input_types consecutive
    iterations */
 inline constexpr uint64_t iterations_per_combination = 2;
-inline constexpr uint64_t num_supports = 4;
+inline constexpr uint64_t num_supports = 8;
 inline constexpr uint64_t num_input_types = 5;
 
 // max_pattern_length(n) of move_r_adapter is n / input_length_per_pattern_length, clamped to
@@ -82,6 +96,10 @@ inline constexpr uint64_t max_max_pattern_length = 10000;
 inline constexpr uint64_t input_length_per_query = 4;
 inline constexpr uint64_t min_num_queries = 16;
 inline constexpr uint64_t max_num_queries = 25000;
+// between min_num_interleaved and max_num_interleaved patterns of a matching statistics check are processed
+// alternately
+inline constexpr uint64_t min_num_interleaved = 2;
+inline constexpr uint64_t max_num_interleaved = 20;
 
 /**
  * @brief returns a random input (see random_text): over a random byte alphabet (see random_input_alphabet) for symbols
@@ -209,7 +227,18 @@ inline void verify_index(
     }
 
     inp_t input = random_input<inp_t>(min_n, max_n, gen);
+    adapter_t::fasta = fasta_input_file();
+
+    // the text of a random FASTA file, from which the index is built (see adapter_t::fasta)
+    if constexpr (sizeof(typename inp_t::value_type) == 1) {
+        if (gen() % fasta_inverse_probability == 0) {
+            adapter_t::fasta = random_fasta_input(min_n, max_n, gen);
+            if (!adapter_t::fasta.path.empty()) input = inp_t(adapter_t::fasta.text.begin(), adapter_t::fasta.text.end());
+        }
+    }
+
     uint64_t n = input.size();
+
 
     index_t index = adapter_t::build(input, gen, num_threads);
 
@@ -268,6 +297,15 @@ struct move_r_adapter {
 
     // parameters of the last index built by the thread, appended to the failure messages
     inline static thread_local std::string label;
+    // the documents of the last index built by the thread (empty: the index stores none)
+    inline static thread_local document_map documents;
+    // the file the construction of this index wrote the multi-MUMs to (empty: none, or it has been checked), and
+    // their minimum length
+    inline static thread_local std::string multi_mums_file;
+    inline static thread_local uint64_t multi_mums_min_length;
+    inline static thread_local uint64_t multi_mums_min_docs;
+    // the FASTA file the input is the text of (see random_fasta_input; none: its path is empty)
+    inline static thread_local fasta_input_file fasta;
 
     static uint64_t max_pattern_length(uint64_t n)
     {
@@ -281,7 +319,9 @@ struct move_r_adapter {
     }
 
     /**
-     * @brief builds an index of an input with random construction parameters and sets label to them
+     * @brief builds an index of an input with random construction parameters and sets label to them; with probability
+     *        1 / documents_inverse_probability, the construction is given documents, whose multi-MUMs an index without
+     *        LCP minima rejects
      * @param input the input
      * @param gen random number generator
      * @param num_threads the number of threads of the construction
@@ -308,15 +348,44 @@ struct move_r_adapter {
         params.mode = use_pfp ? _pfp
             : (gen() % 2 == 0 ? _suffix_array : _suffix_array_space);
 
+        documents = document_map();
+        multi_mums_file.clear();
+
+        if (gen() % documents_inverse_probability == 0) {
+            draw_documents(input.size(), documents, params, gen);
+
+            // the multi-MUMs are found only with LCP minima
+            if constexpr (index_t::has_lcp_minima) {
+                multi_mums_file = params.multi_mums_file;
+                multi_mums_min_length = params.multi_mums_min_length;
+                multi_mums_min_docs = params.multi_mums_min_docs;
+            } else {
+                EXPECT_THROW(index_t(input, params), std::invalid_argument) << "support " << int(support) << ", multi-MUMs";
+                params.multi_mums_file.clear();
+            }
+
+            // without locating all occurrences, the documents are only used to find the multi-MUMs
+            if constexpr (!index_t::supports_multiple_locate) {
+                if (params.multi_mums_file.empty()) {
+                    EXPECT_THROW(index_t(input, params), std::invalid_argument) << "support " << int(support);
+                    params.documents = nullptr;
+                    documents = document_map();
+                }
+            }
+        }
+
         // half of the constructions read the input from a file; the symbol type is then passed to the constructor with
         // the empty container symbol_type
-        std::string input_file;
-        inp_t symbol_type;
-
-        if (gen() % 2 == 0) {
-            input_file = write_temporary_input(input);
-            params.input_file = input_file;
-        }
+        const bool from_file = gen() % 2 == 0;
+        // the widths of MOVE_R_FOR_EACH_INPUT_WIDTH an integer input fits in (see build_from_width)
+        std::vector<uint64_t> widths;
+        #define MOVE_R_TEST_INPUT_WIDTH(width_t) widths.push_back(sizeof(width_t));
+        MOVE_R_FOR_EACH_INPUT_WIDTH(MOVE_R_TEST_INPUT_WIDTH)
+        #undef MOVE_R_TEST_INPUT_WIDTH
+        uint64_t largest = 0;
+        for (sym_t c : input) largest = std::max(largest, symbol_bit_pattern(c));
+        std::erase_if(widths, [&](uint64_t width) { return width == 1 || uint64_t(std::bit_width(largest)) > 8 * width; });
+        const uint64_t width = sizeof(sym_t) == 1 ? 1 : widths[gen() % widths.size()];
 
         label = std::string("support ") + std::to_string(int(support))
             + ", " + std::to_string(8 * sizeof(sym_t)) + "-bit symbols"
@@ -324,19 +393,95 @@ struct move_r_adapter {
             + ", a = " + std::to_string(params.a)
             + ", mode " + (params.mode == _pfp ? "pfp"
                 : (params.mode == _suffix_array ? "suffix-array" : "suffix-array-space"))
-            + (input_file.empty() ? ", from memory" : ", from a file")
+            + (!fasta.path.empty() ? ", from a FASTA file" : from_file ? ", from a file" : ", from memory")
+            + (width != sizeof(sym_t) ? ", built from " + std::to_string(width) + "-byte symbols" : "")
             + ", " + std::to_string(params.num_threads) + " threads"
             + (params.reorder_alphabet ? ", reordered" : ", not reordered")
             + ", revert starts " + std::to_string(params.revert_start_samples)
-            + ", context share " + std::to_string(params.context_table_share);
+            + ", context share " + std::to_string(params.context_table_share)
+            + (params.documents != nullptr ? document_params_label(params) : "");
 
-        index_t index(input_file.empty() ? input : symbol_type, params);
-        if (!input_file.empty()) remove_input_file_and_pfp_cache(input_file);
+        return !fasta.path.empty() ? build_from_fasta(params, gen) : build_from_width(input, params, width, from_file);
+    }
+
+    /**
+     * @brief builds the index of an input from its values as symbols of a width (the values are the unsigned symbols of
+     *        the input, see symbol_bit_pattern), from memory or from a file
+     * @param input the input
+     * @param params the parameters of the construction
+     * @param width the width of the symbols in bytes (one of MOVE_R_FOR_EACH_INPUT_WIDTH)
+     * @param from_file whether the input is written to a temporary file, which the index is built from
+     */
+    static index_t build_from_width(inp_t& input, move_r_params params, uint64_t width, bool from_file)
+    {
+        std::optional<index_t> index;
+
+        auto build = [&]<typename width_t>() {
+            std::vector<width_t> values;
+            if constexpr (sizeof(width_t) != sizeof(sym_t)) for (sym_t c : input) values.push_back(width_t(symbol_bit_pattern(c)));
+            auto& symbols = [&]() -> auto& {
+                if constexpr (sizeof(width_t) == sizeof(sym_t)) return input; else return values;
+            }();
+            // the symbol type is passed to the constructor with the empty container symbol_type
+            std::remove_cvref_t<decltype(symbols)> symbol_type;
+            params.input_file = from_file ? write_temporary_input(symbols) : "";
+            index.emplace(from_file ? symbol_type : symbols, params);
+            if (from_file) remove_input_file_and_pfp_cache(params.input_file);
+        };
+
+        #define MOVE_R_TEST_INPUT_WIDTH(width_t) if (width == sizeof(width_t)) build.template operator()<width_t>();
+        MOVE_R_FOR_EACH_INPUT_WIDTH(MOVE_R_TEST_INPUT_WIDTH)
+        #undef MOVE_R_TEST_INPUT_WIDTH
+        return std::move(*index);
+    }
+
+    /**
+     * @brief builds the index of the text of the FASTA file fasta as move-r build does (see fasta_cli_t): the FASTA file
+     *        is scanned before the construction or (with probability 1/2, if the construction mode is pfp) by the
+     *        construction, which fails with probability 1/2 if its mode is pfp, then the index is built with sa-space
+     *        (see build_with_fallback); the construction with pfp reads the FASTA file, the others its text, which is
+     *        written to a temporary file; the sequences of the index are those of the FASTA file
+     * @param params the parameters of the construction
+     * @param gen random number generator
+     */
+    template <typename gen_t>
+    static index_t build_from_fasta(move_r_params params, gen_t& gen)
+    {
+        build_cli_t cli;
+        cli.mode = params.mode;
+        cli.num_threads = params.num_threads;
+        cli.fasta_mode = true;
+        cli.fasta_alphabet = fasta.alphabet;
+        cli.path_input_files = { fasta.path };
+        cli.input_bytes = std::filesystem::file_size(fasta.path);
+        const bool pfp_fails = gen() % 2 == 0;
+        fasta_cli_t fasta_cli(cli);
+        fasta_cli.scan(gen() % 2 == 0);
+        // the symbol type is passed to the constructor with the empty container symbol_type
+        inp_t symbol_type;
+
+        index_t index = build_with_fallback(cli.mode, false, fasta_cli.input_length(), [&](move_r_construction_mode mode) {
+            // the construction reads the FASTA file itself only with the modes that build the runs file
+            const bool direct = move_r_builds_runs_file(mode);
+            params.input_file = fasta_cli.construction_input_file(direct);
+            params.mode = mode;
+            params.fasta = fasta_cli.fasta_input(direct, mode);
+            index_t built(symbol_type, params);
+            if (pfp_fails && mode == _pfp) throw std::runtime_error("the construction failed");
+            return built;
+        });
+
+        fasta_cli.finish_scan();
+        EXPECT_EQ(fasta_cli.text_size, fasta.text.size()) << "the length of the text of the FASTA file, " << label;
+        index.set_fasta_sequence_data(std::move(fasta_cli.data));
+        fasta_cli.remove_preprocessed_copy();
+        remove_input_file_and_pfp_cache(fasta.path);
         return index;
     }
 
     static uint64_t count(index_t& index, inp_t& pattern) { return index.count(pattern); }
-    static std::vector<uint48_t> locate(index_t& index, inp_t& pattern) requires(index_t::supports_multiple_locate) { return index.locate(pattern); }
+    static std::vector<uint48_t> locate(index_t& index, inp_t& pattern)
+        requires(index_t::supports_multiple_locate) { return index.locate(pattern); }
 
     /**
      * @brief checks count(), locate() and the query context of index.query() for a pattern; the occurrences of the
@@ -354,6 +499,14 @@ struct move_r_adapter {
             verify_count_and_locate<move_r_adapter>(index, pattern, correct_occurrences);
         } else {
             EXPECT_EQ(count(index, pattern), correct_occurrences.size()) << label;
+        }
+
+        // match() looks the last symbols of the pattern up in the context table (see context_table_search)
+        if (!pattern.empty()) {
+            auto matched = index.query();
+            const bool occurs = matched.match(pattern);
+            EXPECT_EQ(occurs, !correct_occurrences.empty()) << label << ": match";
+            if (occurs) { EXPECT_EQ(matched.num_occ(), correct_occurrences.size()) << label << ": match"; }
         }
 
         // prepend() returns false and leaves the context unchanged if the extended pattern does not occur
@@ -404,7 +557,8 @@ struct move_r_adapter {
 
     /**
      * @brief checks revert(), BWT(i), SA(i) and, for the whole range and a random range, BWT_range() and SA_range() in
-     *        memory and to a file against the naive suffix array
+     *        memory and to a file against the naive suffix array, and, for an index with LCP minima, the matching
+     *        statistics and the documents (see verify_documents)
      * @param index the index
      * @param input the input of the index
      * @param gen random number generator
@@ -445,6 +599,22 @@ struct move_r_adapter {
 
         // [0..input_size] the suffix array of mapped with the sentinel
         std::vector<int64_t> suffix_array = compute_reference_sa<uint64_t>(mapped, input_size, max_num_threads);
+
+        EXPECT_EQ(index.has_documents(), !documents.empty()) << label;
+
+        if constexpr (index_t::has_lcp_minima) verify_matching_statistics(index, input, mapped, suffix_array, gen);
+
+        if (!documents.empty()) {
+            verify_documents(index, index.documents(), input, mapped, suffix_array, documents, multi_mums_file,
+                multi_mums_min_length, multi_mums_min_docs, label, gen);
+
+            // the index loaded from a stream is checked without the multi-MUMs
+            if (!multi_mums_file.empty()) {
+                std::filesystem::remove(multi_mums_file);
+                multi_mums_file.clear();
+            }
+        }
+
         // the label of the calling thread (label is per thread)
         const std::string& index_label = label;
         // the BWT of the input as the index reports it: [0..input_size] bwt[i] = input[SA[i] - 1], 0 if SA[i] = 0
@@ -495,6 +665,198 @@ struct move_r_adapter {
             std::filesystem::remove(file);
         }
     }
+
+    /**
+     * @brief checks the matching statistics and the MEMs of num_ms_patterns random patterns (see random_pattern; and the
+     *        occurrences of the matches, if the index supports locate) against a reference computed with the suffix
+     *        array, one pattern at a time and several patterns alternately, and, if the input consists of the bases A, C,
+     *        G and T, the MEMs found in the fragments of the patterns (see kmer_filter::fragmenter)
+     * @param index the index
+     * @param input the input of the index
+     * @param mapped the internal symbols of the input
+     * @param suffix_array the suffix array of mapped with the sentinel
+     * @param gen random number generator
+     */
+    template <typename gen_t>
+    static void verify_matching_statistics(const index_t& index, const inp_t& input, const std::vector<uint64_t>& mapped,
+        const std::vector<int64_t>& suffix_array, gen_t& gen)
+    {
+        using ms_t = move_r_matching_statistics<index_t>;
+        using match_t = typename ms_t::mem_interval_t;
+        uint64_t input_size = input.size();
+
+        // the symbol at offset l of the suffix at pos, ordered like in the suffix array (-1 past its end)
+        auto symbol = [&](int64_t pos, uint64_t l) -> int64_t {
+            return pos + l < input_size ? int64_t(mapped[pos + l]) : -1;
+        };
+
+        /* returns the matching statistics of a pattern P: [0..|P|-1] ms[i] = the length of the longest prefix of P[i..]
+           that occurs in the input; [b, e) is the suffix array interval of P[i..i + l - 1] */
+        auto reference = [&](const inp_t& pattern, uint64_t min_occ, std::vector<match_t>& matches) {
+            matches.clear();
+            std::vector<uint64_t> ms(pattern.size());
+
+            for (uint64_t i = 0; i < pattern.size(); i++) {
+                uint64_t b = 0;
+                uint64_t e = input_size + 1;
+                uint64_t l = 0;
+
+                while (i + l < pattern.size()) {
+                    int64_t c = index.map_symbol(pattern[i + l]);
+                    auto first = suffix_array.begin() + b;
+                    auto last = suffix_array.begin() + e;
+                    auto lower = std::partition_point(first, last, [&](int64_t pos) { return symbol(pos, l) < c; });
+                    auto upper = std::partition_point(lower, last, [&](int64_t pos) { return symbol(pos, l) <= c; });
+                    if (uint64_t(upper - lower) < min_occ) break;
+                    b = lower - suffix_array.begin();
+                    e = upper - suffix_array.begin();
+                    l++;
+                }
+
+                ms[i] = l;
+                if (l > 0 && (i == 0 || ms[i - 1] <= l)) matches.push_back({ i, l, b, e - 1 });
+            }
+
+            return ms;
+        };
+
+        // the random patterns
+        const std::vector<sym_t> symbols = edit_symbols(input);
+        std::vector<inp_t> patterns;
+        for (uint64_t q = 0; q < num_ms_patterns; q++) patterns.push_back(random_pattern(input, ms_max_pattern_length, 0, symbols, {}, gen));
+
+        // [0..|patterns|-1] correct[j] = the matching statistics of patterns[j]
+        std::vector<std::vector<uint64_t>> correct;
+        std::vector<match_t> expected_matches, matches;
+        ms_t matching_statistics(index);
+
+        for (const inp_t& pattern : patterns) {
+            for (uint64_t k : { 1, 2 }) {
+                auto lengths = reference(pattern, k, expected_matches);
+                if (k == 1) correct.push_back(std::move(lengths));
+                matching_statistics.mem_intervals(pattern, correct.back().data(), 1, k, matches);
+                ASSERT_EQ(matches.size(), expected_matches.size()) << label;
+
+                for (uint64_t i = 0; i < matches.size(); i++) {
+                    ASSERT_EQ(matches[i].position, expected_matches[i].position) << label;
+                    ASSERT_EQ(matches[i].length, expected_matches[i].length) << label;
+                    ASSERT_EQ(matches[i].b, expected_matches[i].b) << label;
+                    ASSERT_EQ(matches[i].e, expected_matches[i].e) << label;
+                }
+            }
+        }
+
+        /* checks the matching statistics ms of patterns[j] (and the occurrences occ of its matches, if occ != nullptr);
+           stops at the first wrong value */
+        auto check = [&](uint64_t j, const uint64_t* ms, const uint64_t* occ, const std::string& variant) {
+            for (uint64_t i = 0; i < patterns[j].size(); i++) {
+                ASSERT_EQ(ms[i], correct[j][i]) << "ms[" << i << "] of pattern " << j << ", " << variant << ", " << label;
+                if (occ == nullptr) continue;
+
+                if (ms[i] == 0) {
+                    ASSERT_EQ(occ[i], 0) << "occ[" << i << "] of pattern " << j << ", " << variant << ", " << label;
+                    continue;
+                }
+
+                ASSERT_LE(occ[i] + ms[i], input_size) << variant << ", " << label;
+                ASSERT_TRUE(std::equal(patterns[j].begin() + i, patterns[j].begin() + i + ms[i], input.begin() + occ[i]))
+                    << "occ[" << i << "] = " << occ[i] << " of pattern " << j << ", " << variant << ", " << label;
+            }
+        };
+
+        uint64_t num_interleaved = std::uniform_int_distribution<uint64_t>(min_num_interleaved, max_num_interleaved)(gen);
+        std::string interleaved_label = std::to_string(num_interleaved) + " interleaved";
+
+        // the checks stop at the first wrong pattern
+        for (uint64_t j = 0; j < patterns.size(); j++) {
+            no_init_vector<uint64_t> ms;
+            matching_statistics.compute(patterns[j], ms);
+            ASSERT_NO_FATAL_FAILURE(check(j, ms.data(), nullptr, "one pattern"));
+        }
+
+        // [0..|patterns|-1] ms_vectors[j] = the matching statistics of patterns[j]
+        std::vector<no_init_vector<uint64_t>> ms_vectors;
+        matching_statistics.compute(patterns, ms_vectors, num_interleaved);
+
+        for (uint64_t j = 0; j < patterns.size(); j++)
+            ASSERT_NO_FATAL_FAILURE(check(j, ms_vectors[j].data(), nullptr, interleaved_label));
+
+        /* the matching statistics (and occurrences) of all patterns in one array: offsets[j] is the index of the first
+           value of patterns[j] in ms_flat and occ_flat */
+        no_init_vector<uint64_t> ms_flat, occ_flat, offsets;
+        matching_statistics.compute(patterns, ms_flat, offsets, num_interleaved);
+
+        for (uint64_t j = 0; j < patterns.size(); j++)
+            ASSERT_NO_FATAL_FAILURE(check(j, ms_flat.data() + offsets[j], nullptr, interleaved_label + ", flat"));
+
+        if constexpr (ms_t::supports_locate) {
+            for (uint64_t j = 0; j < patterns.size(); j++) {
+                no_init_vector<uint64_t> ms, occ;
+                matching_statistics.compute(patterns[j], ms, occ);
+                ASSERT_NO_FATAL_FAILURE(check(j, ms.data(), occ.data(), "one pattern with occurrences"));
+            }
+
+            std::vector<no_init_vector<uint64_t>> occ_vectors;
+            matching_statistics.compute(patterns, ms_vectors, occ_vectors, num_interleaved);
+
+            for (uint64_t j = 0; j < patterns.size(); j++) {
+                ASSERT_NO_FATAL_FAILURE(check(j, ms_vectors[j].data(), occ_vectors[j].data(),
+                    interleaved_label + " with occurrences"));
+            }
+
+            matching_statistics.compute(patterns, ms_flat, occ_flat, offsets, num_interleaved);
+
+            for (uint64_t j = 0; j < patterns.size(); j++) {
+                ASSERT_NO_FATAL_FAILURE(check(j, ms_flat.data() + offsets[j], occ_flat.data() + offsets[j],
+                    interleaved_label + " with occurrences, flat"));
+            }
+        }
+
+        // checks the MEMs of length at least min_length of the patterns, found in their fragments if a fragmenter is given
+        auto check_mems = [&](uint64_t min_length, const std::string& variant, auto&... fragmenter) {
+            for (uint64_t j = 0; j < patterns.size(); j++) {
+                // the MEMs as pairs (position in the pattern, length)
+                std::vector<std::pair<uint64_t, uint64_t>> expected, mems;
+
+                for (uint64_t i = 0; i < correct[j].size(); i++) {
+                    if (correct[j][i] >= min_length && (i == 0 || correct[j][i - 1] <= correct[j][i]))
+                        expected.emplace_back(i, correct[j][i]);
+                }
+
+                matching_statistics.report_mems(fragmenter..., patterns[j], min_length,
+                    [&](uint64_t i, uint64_t length) { mems.emplace_back(i, length); });
+                ASSERT_EQ(mems, expected) << "MEMs of pattern " << j << variant << ", " << label;
+
+                if constexpr (ms_t::supports_locate) {
+                    mems.clear();
+
+                    matching_statistics.locate_mems(fragmenter..., patterns[j], min_length,
+                        [&](uint64_t i, uint64_t length, uint64_t occ) {
+                            mems.emplace_back(i, length);
+                            EXPECT_TRUE(occ + length <= input_size && std::equal(patterns[j].begin() + i,
+                                patterns[j].begin() + i + length, input.begin() + occ))
+                                << "occurrence " << occ << " of a MEM of pattern " << j << variant << ", " << label;
+                        });
+
+                    ASSERT_EQ(mems, expected) << "located MEMs of pattern " << j << variant << ", " << label;
+                }
+            }
+        };
+
+        ASSERT_NO_FATAL_FAILURE(check_mems(1 + gen() % mems_max_min_length, ""));
+
+        if constexpr (sizeof(sym_t) == 1) {
+            if (!std::all_of(input.begin(), input.end(), [](sym_t c) { return kmer_filter::code(uint8_t(c)) < 4; })) return;
+            // the filter is built from a FASTA file with the input as its only sequence
+            const std::string fasta_file = write_temporary_input(">\n" + std::string(input.begin(), input.end()));
+            const uint64_t k = random_log_uniform_size(1, max_filter_kmer_length, gen);
+            const kmer_filter filter({ fasta_file }, k, 1 + gen() % max_filter_bits_per_kmer, 1 + gen() % max_filter_num_hashes, 1);
+            std::filesystem::remove(fasta_file);
+            kmer_filter::fragmenter fragmenter(filter);
+            ASSERT_NO_FATAL_FAILURE(check_mems(k + gen() % mems_max_min_length,
+                " in its fragments, k = " + std::to_string(k), fragmenter));
+        }
+    }
 };
 
 /**
@@ -518,6 +880,10 @@ void verify_support_of_iteration(uint64_t i, uint64_t min_n, uint64_t max_n)
         case 1: run.template operator()<_locate_rlzsa>(); break;
         case 2: run.template operator()<_count>(); break;
         case 3: run.template operator()<_locate_one>(); break;
+        case 4: run.template operator()<_count_lcp>(); break;
+        case 5: run.template operator()<_locate_one_lcp>(); break;
+        case 6: run.template operator()<_locate_move_lcp>(); break;
+        case 7: run.template operator()<_locate_rlzsa_lcp>(); break;
     }
 }
 

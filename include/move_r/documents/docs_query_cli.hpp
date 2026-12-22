@@ -26,12 +26,13 @@
 
 /**
  * @file docs_query_cli.hpp
- * @brief the mode docs of move-rb: its options, their help and the document queries of a patterns file
+ * @brief the mode docs of move-r and move-rb: its options, their help and the document queries of a patterns file
  */
 
-#ifndef MOVE_R_MOVE_RB_DOCUMENTS_DOCS_QUERY_CLI_HPP
-#define MOVE_R_MOVE_RB_DOCUMENTS_DOCS_QUERY_CLI_HPP
+#ifndef MOVE_R_MOVE_R_DOCUMENTS_DOCS_QUERY_CLI_HPP
+#define MOVE_R_MOVE_R_DOCUMENTS_DOCS_QUERY_CLI_HPP
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -40,7 +41,8 @@
 #include <utility>
 #include <vector>
 
-#include <move_rb/documents/documents.hpp>
+#include <move_r/documents/documents.hpp>
+#include <move_r/documents/documents_cli.hpp>
 #include <misc/cli_help.hpp>
 #include <cli/index_cli.hpp>
 #include <misc/memory.hpp>
@@ -50,7 +52,7 @@
 
 // ############################# OPTIONS #############################
 
-// what is reported for each pattern (-report)
+// what is reported for each pattern (-list, -counts, -frequencies or -top)
 enum class docs_report_t { list, count, frequencies, top_k };
 
 // the names of docs_report_t in the RESULT line: [0..3] the name of docs_report_t(x)
@@ -58,8 +60,9 @@ inline constexpr const char* docs_report_names[] = { "list", "count", "frequenci
 
 /** @brief the options of the mode docs */
 struct docs_query_cli_t {
-    docs_report_t report = docs_report_t::list; // -report
-    uint64_t top_k = 0; // -top (0: not given)
+    docs_report_t report = docs_report_t::list; // -list, -counts, -frequencies or -top
+    bool report_given = false; // whether one of -list, -counts, -frequencies and -top was given
+    uint64_t top_k = 0; // -top
 };
 
 // the files and the names of the document queries of a patterns file
@@ -74,17 +77,18 @@ struct docs_query_run_t {
 // ############################# HELP #############################
 
 /**
- * @brief prints the options -report and -top
+ * @brief prints the options -list, -counts, -frequencies and -top
  * @param h the help printer
  */
 inline void print_docs_query_options(help_printer& h)
 {
-    h.option("-report <what>", "list | count | frequencies | top (default: list)",
-        "list: the documents containing the pattern\n"
-        "count: their number\n"
-        "frequencies: the documents with the number of occurrences of the pattern in each\n"
-        "top: the -top documents with the most occurrences");
-    h.option("-top <k>", "integer >= 1", "with -report top (and only with it): the number of documents");
+    h.text("The documents are the records of the FASTA input, or its input files if the index was built with "
+        "-docs-per-file. One of -list, -counts, -frequencies and -top chooses what is reported for each pattern.");
+    h.option("-list", "", "the documents containing the pattern (default)");
+    h.option("-counts", "", "their number");
+    h.option("-frequencies", "", "the documents with the number of occurrences of the pattern in each");
+    h.option("-top <k>", "integer >= 1", "the k documents with the most occurrences of the pattern");
+    h.text("The documents of a pattern are computed from its located occurrences.");
 }
 
 /**
@@ -94,7 +98,7 @@ inline void print_docs_query_options(help_printer& h)
 inline void print_docs_output_option(help_printer& h)
 {
     h.option("-o <file>", "a path", "write one line \"<name>\\t<occurrences>\\t<documents>\\t<names>\" per pattern, "
-        "where <names> are the names of the documents separated by commas (with -report frequencies and top as "
+        "where <names> are the names of the documents separated by commas (with -frequencies and -top as "
         "<name>:<occurrences>)");
 }
 
@@ -110,31 +114,27 @@ inline void print_docs_output_option(help_printer& h)
  */
 inline bool read_docs_query_option(cli_arguments& args, const std::string& option, docs_query_cli_t& docs)
 {
-    if (option == "-report") {
-        const std::string report = args.value(option);
-        if (report == "list") docs.report = docs_report_t::list;
-        else if (report == "count") docs.report = docs_report_t::count;
-        else if (report == "frequencies") docs.report = docs_report_t::frequencies;
-        else if (report == "top") docs.report = docs_report_t::top_k;
-        else throw usage_error("-report expects list, count, frequencies or top");
+    // sets what is reported; at most one of -list, -counts, -frequencies and -top may be given
+    auto set_report = [&](docs_report_t report) {
+        if (docs.report_given) throw usage_error("give only one of -list, -counts, -frequencies and -top");
+        docs.report = report;
+        docs.report_given = true;
+    };
+
+    if (option == "-list") {
+        set_report(docs_report_t::list);
+    } else if (option == "-counts") {
+        set_report(docs_report_t::count);
+    } else if (option == "-frequencies") {
+        set_report(docs_report_t::frequencies);
     } else if (option == "-top") {
+        set_report(docs_report_t::top_k);
         docs.top_k = args.integer(option, 1);
     } else {
         return false;
     }
 
     return true;
-}
-
-/**
- * @brief checks that the options of the mode docs fit together
- * @param docs the options of the mode docs
- * @throws usage_error if they do not
- */
-inline void check_docs_query_options(const docs_query_cli_t& docs)
-{
-    if (docs.report == docs_report_t::top_k && docs.top_k == 0) throw usage_error("-report top needs -top <k>");
-    if (docs.report != docs_report_t::top_k && docs.top_k != 0) throw usage_error("-top needs -report top");
 }
 
 // ############################# QUERIES #############################
@@ -154,8 +154,8 @@ inline void check_docs_query_options(const docs_query_cli_t& docs)
  *        line
  */
 template <typename search_fnc_t, typename log_sizes_fnc_t>
-void run_docs_queries(const document_array& docs, uint64_t n, const docs_query_cli_t& cli, const docs_query_run_t& run,
-    search_fnc_t search, log_sizes_fnc_t log_sizes)
+void run_docs_queries(const document_structures& docs, uint64_t n, const docs_query_cli_t& cli,
+    const docs_query_run_t& run, search_fnc_t search, log_sizes_fnc_t log_sizes)
 {
     pattern_reader reader(run.path_patterns_file);
     require_readable(reader, run.path_patterns_file);
@@ -174,14 +174,13 @@ void run_docs_queries(const document_array& docs, uint64_t n, const docs_query_c
         uint64_t time_documents = 0;
         // (document, frequency) of the documents that contain the current pattern, in the order document_query
         // reports them (-report top: by decreasing frequency); frequency = 0 with -report list
-        std::vector<std::pair<uint64_t, uint64_t>> found;
+        std::vector<std::pair<uint64_t, uint64_t>> found {};
     };
 
     std::vector<thread_state_t> states;
     states.reserve(threads);
 
-    for (uint64_t t = 0; t < threads; t++)
-        states.push_back({ .query = document_query(docs) });
+    for (uint64_t t = 0; t < threads; t++) states.push_back({ .query = document_query(docs) });
 
     pattern_processing_t processing { .threads = threads,
         .outputs = { run.output_file.is_open() ? &run.output_file : nullptr } };
@@ -208,15 +207,20 @@ void run_docs_queries(const document_array& docs, uint64_t n, const docs_query_c
                     occurs = true;
                     occ = e - b + 1;
 
+                    // reports the documents of the located occurrences
+                    auto source = [&](auto&& report_document) {
+                        locate([&](uint64_t sa_value) { report_document(docs.documents().document_of(sa_value)); });
+                    };
+
                     if (report == docs_report_t::count) {
-                        num = query.count(locate);
+                        num = query.count_from(source);
                     } else if (report == docs_report_t::list) {
-                        query.list(locate, [&](uint64_t document) { found.emplace_back(document, 0); });
+                        query.list_from(source, [&](uint64_t document) { found.emplace_back(document, 0); });
                     } else if (report == docs_report_t::frequencies) {
-                        query.list_with_frequencies(locate, [&](uint64_t document, uint64_t frequency) {
+                        query.list_with_frequencies_from(source, [&](uint64_t document, uint64_t frequency) {
                             found.emplace_back(document, frequency); });
                     } else {
-                        query.top_k(locate, cli.top_k, [&](uint64_t document, uint64_t frequency) {
+                        query.top_k_from(source, cli.top_k, [&](uint64_t document, uint64_t frequency) {
                             found.emplace_back(document, frequency); });
                     }
 
@@ -237,6 +241,9 @@ void run_docs_queries(const document_array& docs, uint64_t n, const docs_query_c
                 }
 
                 if (run.output_file.is_open()) {
+                    // the documents are written in increasing order (with -top, by their frequencies)
+                    if (report == docs_report_t::list || report == docs_report_t::frequencies)
+                        std::sort(found.begin(), found.end());
                     string_appender out(chunk.out(j));
                     out << pattern.name << '\t' << occ << '\t' << num << '\t';
 
@@ -273,13 +280,11 @@ void run_docs_queries(const document_array& docs, uint64_t n, const docs_query_c
     const std::string summed = threads > 1 ? " (both summed over " + format_threads(threads) + ")" : "";
     print_query_summary(totals, threads, query_summary_t {
         .pattern_details = "report " + (report == docs_report_t::top_k ? "top " + format_number(cli.top_k)
-            : std::string(docs_report_names[uint64_t(report)])),
-        .results = {
+            : std::string(docs_report_names[uint64_t(report)])), .results = {
             format_count_line("occurrences", num_occurrences, num_patterns),
             format_count_line("documents", num_documents, num_patterns),
             "search time: " + format_time_exact(time_search) + ", document time: " + format_time_exact(time_documents)
-                + (num_documents == 0 ? "" : " = " + format_time(time_documents / num_documents) + " per document")
-                + summed },
+                + (num_documents == 0 ? "" : " = " + format_time(time_documents / num_documents) + " per document") + summed },
         .time_query = time_search + time_documents,
         .additional_memory = is_malloc_count_linked ? malloc_count_peak() - baseline_alloc : 0 });
 
@@ -306,4 +311,4 @@ void run_docs_queries(const document_array& docs, uint64_t n, const docs_query_c
     }
 }
 
-#endif // MOVE_R_MOVE_RB_DOCUMENTS_DOCS_QUERY_CLI_HPP
+#endif // MOVE_R_MOVE_R_DOCUMENTS_DOCS_QUERY_CLI_HPP

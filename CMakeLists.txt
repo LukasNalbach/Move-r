@@ -36,7 +36,7 @@ option(MOVE_R_BUILD_TOOLS_CLI      "Build the shared command line tools (gen-pat
 option(MOVE_R_BUILD_TESTS "Build tests" OFF)
 
 # benchmarks
-option(MOVE_R_BUILD_MOVE_R_BENCH    "Build move-r-bench, move-r-bench-ops and the external indexes they measure against" OFF)
+option(MOVE_R_BUILD_MOVE_R_BENCH    "Build move-r-bench, move-r-bench-ops, move-r-bench-mems and the external indexes they measure against" OFF)
 option(MOVE_R_BUILD_MOVE_RB_BENCH   "Build the move-rb benchmarks and the external indexes they measure against (columba, br-index)" OFF)
 
 # download the missing submodules: the own components and sparse-map without their submodules (string-utils downloads
@@ -68,7 +68,7 @@ endif()
 string_utils_apply_patches("${CMAKE_CURRENT_SOURCE_DIR}")
 
 # the benchmarks against external indexes (move-r-bench, the move-rb benchmarks) use POSIX (fork, dlopen, /proc) and are not built on Windows; the benchmarks of the operations of our indexes
-# (move-r-bench-ops, move-rb-bench-ops) are
+# (move-r-bench-ops, move-r-bench-mems, move-rb-bench-ops) are
 if(WIN32)
   set(move_r_external_benches OFF)
 else()
@@ -181,11 +181,11 @@ function(move_r_add_cli name dir components)
 endfunction()
 
 if(MOVE_R_BUILD_MOVE_R_CLI)
-  move_r_add_cli(move-r move-r "" main build query revert extract info)
+  move_r_add_cli(move-r move-r "" main build query revert extract matching docs info)
 endif()
 
 if(MOVE_R_BUILD_MOVE_RB_CLI)
-  move_r_add_cli(move-rb move-rb "move_rb;move_rb_apm" main build query revert extract info docs)
+  move_r_add_cli(move-rb move-rb "move_rb;move_rb_apm" main build query revert extract info docs mems match_stats)
 endif()
 
 if(MOVE_R_BUILD_TOOLS_CLI)
@@ -209,6 +209,8 @@ endif()
 
 if(MOVE_R_BUILD_MOVE_R_BENCH)
   move_r_add_bench(move-r-bench-ops bench/move-r-bench-ops/move-r-bench-ops.cpp
+    "${CMAKE_BINARY_DIR}/bench/")
+  move_r_add_bench(move-r-bench-mems bench/move-r-bench/move-r-bench-mems.cpp
     "${CMAKE_BINARY_DIR}/bench/")
 endif()
 

@@ -31,6 +31,7 @@
 
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <misc/cli_help.hpp>
 #include <misc/files.hpp>
@@ -72,7 +73,18 @@ void print_info(const move_rb<support>& index, uint64_t index_bytes)
     modes += ", revert";
     if constexpr (fwd_t::supports_multiple_locate) modes += ", extract-sa";
     modes += ", extract-bwt, extract-rlbwt";
-    if (index.has_documents()) modes += ", docs";
+    // true <=> the index has documents: stored ones, or the records of its FASTA input
+    const bool documents = index.has_documents() || index.seq_data().has_sequences();
+    constexpr bool all = index_t::supports_multiple_locate;
+    // the options of mems the index cannot answer (the documents of a match are those of its occurrences)
+    std::vector<std::string> missing;
+    if (!all) missing.push_back("-locate");
+    if (!all || !documents) missing.insert(missing.end(), { "-docs", "-docs-counts" });
+    std::string without;
+    for (const std::string& option : missing) without += (without.empty() ? "" : ", ") + option;
+    modes += ", mems" + (without.empty() ? std::string() : " (without " + without + ")");
+    modes += ", match-stats";
+    if (all && documents) modes += ", docs";
 
     index_facts facts;
     facts.add("support: " + move_r_support_option_name(support));

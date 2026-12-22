@@ -45,7 +45,7 @@
 #include <tsl/sparse_set.h>
 
 #include <data_structures/context_tables/context_tables.hpp>
-#include <data_structures/documents/document_array.hpp>
+#include <data_structures/documents/document_structures.hpp>
 #include <data_structures/elias_fano_bit_vector.hpp>
 #include <move_r/move_r.hpp>
 // search schemes, apm_params_t and query_support_t
@@ -290,7 +290,7 @@ protected:
     ::context_tables _context_tables;
 
     // the documents of the text (empty if the index was built without documents, see move_r_params::documents)
-    document_array _docs;
+    document_structures _docs;
 
     // ############################# INTERNAL METHODS #############################
 
@@ -682,7 +682,7 @@ public:
 
     // returns the documents of the text (empty if the index was built without documents); the documents of a pattern
     // are computed from its located occurrences (see document_query)
-    inline const document_array& documents() const { return _docs; }
+    inline const document_structures& documents() const { return _docs; }
 
     /**
      * @brief returns the index of the input interval of M_LF containing position i; searches at most
@@ -703,6 +703,18 @@ public:
      */
     template <query_support_t query_support>
     inline search_context_t<query_support> empty_context() const { return search_context_t<query_support>(*this); }
+
+    /**
+     * @brief returns the counting context of a pattern from its suffix array intervals and the input intervals
+     *        containing their limits (see search_context_t::input_intervals)
+     * @param len length of the pattern
+     * @param b,e the suffix array interval of the pattern in T
+     * @param b_R the starting position of the suffix array interval of the reversed pattern in T^R
+     * @param b_,e_ the input intervals of M_LF containing b and e
+     * @param b_R_,e_R_ the input intervals of M_LF of idx_bwd containing b_R and b_R + e - b
+     */
+    search_context_t<COUNT> count_context(uint64_t len, uint64_t b, uint64_t e, uint64_t b_R, uint64_t b_,
+        uint64_t e_, uint64_t b_R_, uint64_t e_R_) const;
 
     /**
      * @brief returns the search context of P; the search of P from right to left starts at a context stored in

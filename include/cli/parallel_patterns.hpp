@@ -53,10 +53,15 @@
 #include <vector>
 
 #include <misc/fasta.hpp>
+#include <misc/cli_help.hpp>
 #include <misc/log.hpp>
 #include <cli/pattern_reader.hpp>
 #include <misc/threads.hpp>
 #include <misc/utils.hpp>
+
+// the number of patterns the batched queries process alternately by default (see report_long_mems and
+// move_r_matching_statistics)
+inline constexpr uint64_t default_num_interleaved = 16;
 
 /**
  * @brief returns the default number of threads of the query modes: the number of CPUs the threads of an OpenMP region
@@ -74,16 +79,20 @@ inline uint64_t default_query_threads()
 /** @brief the options of process_patterns */
 struct pattern_processing_t {
     uint64_t threads = 1; // the number of threads
+    uint64_t num_interleaved = 1; // the number of patterns a thread processes alternately
     bool reverse_complements = false; // true <=> each pattern is followed by its reverse complement (named <name>_rc)
-    std::vector<std::ostream*> outputs; // the output streams (nullptr: not written); each pattern has one buffer per stream
-    std::string prefix; // the symbols added before each pattern
-    std::string suffix; // the symbols added after each pattern
+    std::vector<std::ostream*> outputs {}; // the output streams (nullptr: not written); each pattern has one buffer per stream
+    std::string prefix {}; // the symbols added before each pattern
+    std::string suffix {}; // the symbols added after each pattern
+    uint64_t required_length = 0; // the pattern length before adding the prefix and suffix (0: any length)
     bool log = true; // true <=> the search is logged as a phase with its progress (see process_patterns)
     uint64_t chunk_symbols = uint64_t{1} << 20; // the number of symbols from which on a chunk is cut
     // the number of symbols from which on a block after the first is cut (with few threads, its chunks are longer than
     // chunk_symbols)
     uint64_t block_symbols = uint64_t{1} << 24;
     uint64_t chunks_per_thread = 2; // the number of chunks per thread a block is cut into
+    // a chunk contains at least this many times num_interleaved patterns (if num_interleaved > 1)
+    uint64_t batches_per_chunk = 4;
 };
 
 /** @brief the totals of process_patterns */
@@ -182,15 +191,19 @@ struct pattern_block_t {
 inline void read_pattern_block(pattern_reader& reader, const pattern_processing_t& options, pattern_block_t& block, bool first)
 {
     const uint64_t chunks = options.threads <= 1 ? 1 : options.chunks_per_thread * options.threads;
+    const uint64_t min_chunk_patterns = options.num_interleaved <= 1 ? 1
+        : options.batches_per_chunk * options.num_interleaved;
     const uint64_t min_symbols = first ? chunks * options.chunk_symbols
         : std::max(options.block_symbols, chunks * options.chunk_symbols);
     block.size = 0;
     block.symbols = 0;
 
-    while (block.size < chunks || block.symbols < min_symbols) {
+    while (block.size < chunks * min_chunk_patterns || block.symbols < min_symbols) {
         if (block.patterns.size() < block.size + 2) block.patterns.resize(block.size + 2);
         pattern_reader::pattern_t& p = block.patterns[block.size];
         if (!reader.next(p)) break;
+        if (options.required_length != 0 && p.seq.size() != options.required_length)
+            throw usage_error("the pattern " + p.name + " must have " + std::to_string(options.required_length) + " bases");
 
         // the added symbols have no qualities
         if (!options.prefix.empty() || !options.suffix.empty()) {
@@ -215,13 +228,16 @@ inline void read_pattern_block(pattern_reader& reader, const pattern_processing_
     block.chunk_starts.push_back(0);
     const uint64_t symbols_per_chunk = std::max<uint64_t>(1, block.symbols / chunks);
     uint64_t chunk_syms = 0;
+    uint64_t chunk_pats = 0;
 
     for (uint64_t j = 0; j < block.size; j++) {
         chunk_syms += block.patterns[j].seq.size();
+        chunk_pats++;
 
-        if (chunk_syms >= symbols_per_chunk) {
+        if (chunk_syms >= symbols_per_chunk && chunk_pats >= min_chunk_patterns) {
             block.chunk_starts.push_back(j + 1);
             chunk_syms = 0;
+            chunk_pats = 0;
         }
     }
 
@@ -330,10 +346,10 @@ pattern_totals_t process_patterns(pattern_reader& reader, const pattern_processi
 
 /** @brief the summary of the queries of a patterns file (see print_query_summary) */
 struct query_summary_t {
-    std::string pattern_details; // appended to the line "patterns: ..." after a comma (empty: nothing)
-    std::vector<std::string> results; // the lines after the line "patterns: ..." (see format_count_line)
+    std::string pattern_details {}; // appended to the line "patterns: ..." after a comma (empty: nothing)
+    std::vector<std::string> results {}; // the lines after the line "patterns: ..." (see format_count_line)
     uint64_t time_query = 0; // the query time in nanoseconds, summed over the threads
-    std::string result_name; // the name of a result whose time is printed, e.g. "occurrence" (empty: none)
+    std::string result_name {}; // the name of a result whose time is printed, e.g. "occurrence" (empty: none)
     uint64_t num_results = 0; // the number of results
     uint64_t additional_memory = 0; // the memory allocated during the search in bytes (0: not printed)
 };

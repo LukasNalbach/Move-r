@@ -37,6 +37,7 @@
 #include <iomanip>
 #include <iostream>
 #include <cli/index_cli.hpp>
+#include <cli/move_r_cli.hpp>
 #include <move_r/move_r.hpp>
 #include <stdexcept>
 #include <string>
@@ -54,10 +55,10 @@ constexpr uint64_t default_max_pattern_length = uint64_t { 1 } << 22;
 uint64_t max_pattern_length = default_max_pattern_length;
 // SA(i) and BWT(i) are measured at max(min_access_queries, access_queries_per_sample * -q) positions (measurement
 // setup)
-constexpr uint64_t min_access_queries = 1 << 16;
+constexpr uint64_t min_access_queries = 1 << 20;
 constexpr uint64_t access_queries_per_sample = 128;
-// time in ns after which the SA(i) queries are stopped (measurement setup)
-constexpr uint64_t sa_time_budget_ns = 2'000'000'000;
+// the minimum time in ns of the measurement of SA(i) and of BWT(i) (measurement setup)
+constexpr uint64_t access_min_time_ns = 10'000'000'000;
 
 // the widths of the columns of the printed tables: pattern length, operation, locate; operation, queries, ns/query
 constexpr int length_column_width = 10;
@@ -255,7 +256,7 @@ void benchmark_index(direct_ifstream& file, std::string_view profile)
         // SA(i) and BWT(i) are measured after the other operations
         const uint64_t access_queries = std::max<uint64_t>(
             min_access_queries, config.num_samples * access_queries_per_sample);
-        auto access = move_r_bench_ops::benchmark_access(index, config, access_queries, sa_time_budget_ns);
+        auto access = move_r_bench_ops::benchmark_access(index, config, access_queries, access_min_time_ns);
         print_access(profile, access);
         emit_access(profile, access);
     } catch (const std::exception& error) {
@@ -273,13 +274,11 @@ int main(int argc, char** argv)
     move_r_support support = move_r<>::peek_support(file);
     file.seekg(0);
 
-    switch (support) {
-        case _count:         benchmark_index<_count>(file, "count"); break;
-        case _locate_one:    benchmark_index<_locate_one>(file, "locate-one"); break;
-        case _locate_move:   benchmark_index<_locate_move>(file, "locate-move"); break;
-        case _locate_rlzsa:  benchmark_index<_locate_rlzsa>(file, "locate-rlzsa"); break;
-        default: help("<index_file> is not an index built by move-r build");
-    }
+    const bool known = dispatch_move_r_index(support, [&]<move_r_support supp>() {
+        benchmark_index<supp>(file, move_r_support_option_name(supp));
+    });
+
+    if (!known) help("<index_file> is not an index built by move-r build");
 
     return 0;
 }

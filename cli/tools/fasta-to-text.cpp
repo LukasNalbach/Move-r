@@ -43,7 +43,7 @@ namespace {
 
 /** @brief the options of fasta-to-text */
 struct fasta_to_text_cli_t {
-    std::string alphabet = std::string(fasta_default_alphabet); // -A: the symbols that are kept as they are
+    std::string alphabet = std::string(fasta_default_alphabet); // -alphabet: the symbols that are kept as they are
     std::string path_fasta_file; // <fasta_file>
     std::string path_output_file; // -o (default: <fasta_file>.txt)
 };
@@ -62,7 +62,7 @@ void print_help(std::ostream& out)
     h.group("arguments");
     h.option("<fasta_file>", "", "the FASTA file");
     h.group("input");
-    h.option("-A <alphabet>", "a string (default: " + defaults.alphabet + ")", "the symbols that are kept as they are");
+    h.option("-alphabet <symbols>", "a string (default: " + defaults.alphabet + ")", "the symbols that are kept as they are");
     h.group("output");
     h.option("-o <file>", "a path (default: <fasta_file>.txt)", "the file the text is written to");
 }
@@ -78,8 +78,8 @@ int main(int argc, char** argv)
         while (args.at_option()) {
             const std::string s = args.next();
 
-            if (s == "-A") {
-                cli.alphabet = args.value("-A");
+            if (s == "-alphabet") {
+                cli.alphabet = args.value("-alphabet");
             } else if (s == "-o") {
                 cli.path_output_file = args.value("-o");
             } else {

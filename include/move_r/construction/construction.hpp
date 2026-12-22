@@ -68,7 +68,7 @@ inline std::string measurement_phase(const std::string& mf_key)
  *    the output of the prefix-free parsing (mode _pfp, see build_rlbwt_pfp);
  * 2. I_LF and M_LF;
  * 3. the suffix array samples at the run boundaries and I_Phi_inv (and I_Phi);
- * 4. M_Phi_inv, M_Phi or the rlz of the differential suffix array, depending on the support;
+ * 4. M_Phi_inv, M_Phi, the rlz of the differential suffix array or the LCP minima, depending on the support;
  * 5. the data structures over L'.
  * The sections of the threads in the phases 1-3 are ranges of consecutive BWT runs (see n_p and r_p).
  */
@@ -594,7 +594,7 @@ public:
     bool reads_pfp_sa_samples() const { return chooses_revert_starts() || builds_SA_samples; }
 
     // returns whether this construction reads the LCP samples written by the prefix-free parsing
-    bool reads_pfp_lcp_samples() const { return has_mphi; }
+    bool reads_pfp_lcp_samples() const { return needs_LCP_run; }
 
     /**
      * @brief called by each construction step that reads the runs file of the prefix-free parsing, when it has
@@ -736,6 +736,9 @@ public:
     /** @brief computes the LCP values at the run starts by comparing suffixes of T (see LCP_run) */
     void build_plcp_run();
 
+    /** @brief builds plcp_pair from LCP_run (if no I_Phi is built) */
+    void build_plcp_pair();
+
     /**
      * @brief builds I_Phi from I_Phi_inv; if LCP_run is not empty, the second component of each pair is the
      *        index of its run (sort_iphi replaces it)
@@ -762,9 +765,17 @@ public:
 
     /**
      * @brief builds the rlz of the differential suffix array; unless SA is in memory, it builds a temporary
-     *        M_Phi_inv first (see SA_rlz_reader)
+     *        M_Phi_inv first (see SA_rlz_reader) and keeps it if the index builds its LCP minima from it
      */
     void build_SA_rlz() requires(has_SA_rlz);
+
+    /**
+     * @brief computes the LCP minima of the input intervals of M_LF (see move_r::_LCP_minima) from the LCP values at
+     *        the run starts and M_Phi_inv with the PLCP values, adds them to M_LF as rows, and releases the suffix
+     *        array samples and the temporary M_Phi_inv (only for an index with LCP minima); with documents, it also
+     *        finds their multi-MUMs (see build_move_r_documents)
+     */
+    void build_lcp_minima();
     /** @brief builds the data structures over L' (depending on the supported queries and on sigma) */
     void build_data_structures_over_l_();
 };

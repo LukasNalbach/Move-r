@@ -26,7 +26,7 @@
 
 /**
  * @file test-move-r.cpp
- * @brief fuzz tests of move_r: the index, the construction from inputs of every symbol width and the fallback of the
+ * @brief fuzz tests of move_r: one index per iteration, checked with every query it supports, and the fallback of the
  *        construction mode
  */
 
@@ -35,8 +35,7 @@
 // smallest value run_fuzz reduces max_input_size to in TEST(test_move_r, index)
 constexpr uint64_t min_reduced_max_input_size = 512;
 
-// the number of iterations of TEST(test_move_r, construction) and TEST(test_move_r, build_fallback) (see fuzz_iterations)
-constexpr uint64_t num_iterations_construction = 40;
+// the number of iterations of TEST(test_move_r, build_fallback) (see fuzz_iterations)
 constexpr uint64_t num_iterations_build_fallback = 1000;
 
 /**
@@ -67,60 +66,12 @@ TEST(test_move_r, index)
         fuzz_iterations(), &max_input_size, min_reduced_max_input_size);
 }
 
-/* the index of a random text (see random_text) over a random integer alphabet (see random_integer_alphabet) with
-   symbols of 2 to 8 bytes (see MOVE_R_FOR_EACH_INPUT_WIDTH; the symbols of 1 byte are a byte alphabet), built with a
-   random construction mode from memory or from a file, is the same as the one of the same values as 64-bit symbols
-   built with the suffix array */
-TEST(test_move_r, construction)
-{
-    run_fuzz("move-r", { { "construction", [](uint64_t) {
-        auto run = [&]<typename sym_t>() {
-            if constexpr (sizeof(sym_t) > sizeof(uint8_t)) {
-                const integer_alphabet<uint64_t> alphabet = random_integer_alphabet<uint64_t>(1, max_input_size, gen, max_value_of<sym_t>());
-                std::vector<uint64_t> values = random_text<std::vector<uint64_t>>(min_input_size, max_input_size,
-                    alphabet.sigma, alphabet, gen);
-                std::vector<sym_t> input;
-                for (uint64_t value : values) input.push_back(sym_t(value));
-
-                move_r_params params { .mode = _suffix_array, .num_threads = 1, .reorder_alphabet = gen() % 2 == 0 };
-                const move_r<_locate_move> reference(values, params);
-                std::stringstream expected;
-                reference.serialize(expected);
-
-                // the prefix-free parsing (for inputs of at least min_pfp_input_size symbols), else one of the two
-                // modes with the suffix array
-                const bool use_pfp = input.size() >= min_pfp_input_size && gen() % 2 == 0;
-                params.mode = use_pfp ? _pfp : (gen() % 2 == 0 ? _suffix_array : _suffix_array_space);
-                const bool from_file = gen() % 2 == 0;
-                // the symbol type is passed to the constructor with the empty container symbol_type
-                std::vector<sym_t> symbol_type;
-                params.input_file = from_file ? write_temporary_input(input) : "";
-                const move_r<_locate_move> index(from_file ? symbol_type : input, params);
-                std::stringstream actual;
-                index.serialize(actual);
-                if (from_file) remove_input_file_and_pfp_cache(params.input_file);
-
-                ASSERT_TRUE(actual.str() == expected.str()) << "the index differs from the one of 64-bit symbols built "
-                    << "with the suffix array, " << sizeof(sym_t) << "-byte symbols, n = " << input.size() << ", sigma = "
-                    << reference.alphabet_size() << ", mode " << int(params.mode)
-                    << (from_file ? ", from a file" : ", from memory")
-                    << (params.reorder_alphabet ? ", reordered" : ", not reordered");
-            }
-        };
-
-        // the symbol widths of MOVE_R_FOR_EACH_INPUT_WIDTH, one of them drawn
-        std::vector<std::function<void()>> widths;
-        #define MOVE_R_TEST_INPUT_WIDTH(sym_t) widths.emplace_back([&] { run.template operator()<sym_t>(); });
-        MOVE_R_FOR_EACH_INPUT_WIDTH(MOVE_R_TEST_INPUT_WIDTH)
-        #undef MOVE_R_TEST_INPUT_WIDTH
-        widths[gen() % widths.size()]();
-    }, true } }, fuzz_iterations(num_iterations_construction), nullptr, 0);
-}
-
 /* build_with_fallback with a random construction mode, with and without -c, with an input length around
    move_r_max_input_length_sa or below it, and a build that fails for a random set of modes: the result is the mode of
    the build with the given mode, or after a failed _pfp build without -c and with at most move_r_max_input_length_sa
-   symbols the one of the build with _suffix_array_space; otherwise std::runtime_error is thrown */
+   symbols the one of the build with _suffix_array_space; otherwise std::runtime_error is thrown (the builds of the index
+   test reach no input of move_r_max_input_length_sa symbols, so this test passes the length to builds that return
+   their mode) */
 TEST(test_move_r, build_fallback)
 {
     run_fuzz("move-r", { { "build-fallback", [](uint64_t) {

@@ -41,6 +41,7 @@
 #include <vector>
 
 #include <omp.h>
+#include <misc/threads.hpp>
 
 #include <misc/cli_help.hpp>
 #include <misc/log_structures.hpp>
@@ -65,15 +66,15 @@ struct print_cli_t {
     bool has_input = false; // whether the input was given with -t or -f
     uint64_t mds_n = 0; // -n: the universe size n of the move data structure (0: not given)
     uint64_t a = min_balancing_parameter; // -balance: the balancing parameter
-    uint64_t num_threads = omp_get_max_threads(); // -p
+    uint64_t num_threads = num_allowed_cpus(); // -p
     uint64_t rlz_max_reference_len = move_r_params {}.rlz_max_reference_len; // -rlz-ref
     move_r_support support = _locate_move; // -s: the support type (move-r and move-rb)
     uint64_t max_depth = default_logged_tree_depth; // -depth: the depth up to which trees are printed
     uint64_t max_entries = default_logged_entries; // -entries: the maximum number of printed entries per table or tree
-    // -context-table: the maximum size of the context tables of move-rb and context_tables as a fraction of the index
+    // -context-tables: the maximum size of the context tables of move-rb and context_tables as a fraction of the index
     // size
     double context_table_share = 1;
-    bool context_tables_single_length = false; // -context-table-one-length
+    bool context_tables_single_length = false; // -context-tables-one-length
 } cli;
 
 /**
@@ -97,7 +98,7 @@ void print_help(std::ostream& out)
         "sequence, e.g. \"(0,1),(1,0)\" (all symbols other than digits separate the integers)");
     h.option("-f <file>", "a path", "read the input from this file");
     h.group("data structure");
-    h.option("-s <support>", "count | locate-one | locate-move | locate-rlzsa (default: "
+    h.option("-s <support>", "count | locate-move | locate-rlzsa (default: "
         + move_r_support_option_name(defaults.support) + "); move-rb: count, locate-move or locate-rlzsa",
         "the support type (move-r and move-rb)");
     h.option("-n <n>", "integer >= 1 (required for mds)", "the universe size of the move data structure: its "
@@ -106,9 +107,9 @@ void print_help(std::ostream& out)
         + std::to_string(defaults.a) + ")", "the balancing parameter of the move data structures");
     h.option("-rlz-ref <len>", "integer >= 0 (default: " + std::to_string(defaults.rlz_max_reference_len)
         + ", chosen by the construction)", "sa_rlz: the number of values of SA^d in the reference");
-    h.option("-context-table <share>", "number >= 0 (default: " + help_value(defaults.context_table_share) + ")",
+    h.option("-context-tables <share>", "number >= 0 (default: " + help_value(defaults.context_table_share) + ")",
         "move-rb and context_tables: the maximum size of the context tables as a fraction of the index size");
-    h.option("-context-table-one-length", "", "move-rb and context_tables: store the context tables for one pattern "
+    h.option("-context-tables-one-length", "", "move-rb and context_tables: store the context tables for one pattern "
         "length only");
     h.group("output");
     h.option("-depth <d>", "integer >= 0 (default: " + std::to_string(defaults.max_depth) + ")",
@@ -261,10 +262,9 @@ void dispatch_move_r()
 {
     switch (cli.support) {
         case _count:        print_move_r<_count>(); break;
-        case _locate_one:   print_move_r<_locate_one>(); break;
         case _locate_move:  print_move_r<_locate_move>(); break;
         case _locate_rlzsa: print_move_r<_locate_rlzsa>(); break;
-        default: throw usage_error("move-r supports -s count, locate-one, locate-move and locate-rlzsa");
+        default: throw usage_error("move-r supports -s count, locate-move and locate-rlzsa");
     }
 }
 
@@ -312,16 +312,16 @@ void read_arguments(int argc, char** argv)
         } else if (s == "-balance") {
             cli.a = args.integer("-balance", min_balancing_parameter);
         } else if (s == "-p") {
-            cli.num_threads = args.integer("-p", 1, omp_get_max_threads());
+            cli.num_threads = args.integer("-p", 1, num_allowed_cpus());
         } else if (s == "-rlz-ref") {
             cli.rlz_max_reference_len = args.integer("-rlz-ref");
         } else if (s == "-depth") {
             cli.max_depth = args.integer("-depth");
         } else if (s == "-entries") {
             cli.max_entries = args.integer("-entries", 1);
-        } else if (s == "-context-table") {
-            cli.context_table_share = read_share(args, "-context-table");
-        } else if (s == "-context-table-one-length") {
+        } else if (s == "-context-tables") {
+            cli.context_table_share = read_share(args, "-context-tables");
+        } else if (s == "-context-tables-one-length") {
             cli.context_tables_single_length = true;
         } else {
             throw unknown_option(s);

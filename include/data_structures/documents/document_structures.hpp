@@ -25,12 +25,12 @@
  */
 
 /**
- * @file document_array.hpp
+ * @file document_structures.hpp
  * @brief the documents of the text of an index
  */
 
-#ifndef MOVE_R_DATA_STRUCTURES_DOCUMENTS_DOCUMENT_ARRAY_HPP
-#define MOVE_R_DATA_STRUCTURES_DOCUMENTS_DOCUMENT_ARRAY_HPP
+#ifndef MOVE_R_DATA_STRUCTURES_DOCUMENTS_DOCUMENT_STRUCTURES_HPP
+#define MOVE_R_DATA_STRUCTURES_DOCUMENTS_DOCUMENT_STRUCTURES_HPP
 
 #include <cstdint>
 #include <data_structures/documents/document_map.hpp>
@@ -39,21 +39,23 @@
 #include <utility>
 
 /**
- * @brief the documents of the text of an index that locates all occurrences (see document_map); the documents of a
- *        pattern are computed from its located occurrences (see document_query)
+ * @brief the documents of a text (see document_map)
+ *
+ * The document of a suffix array position i is the document of the text position SA[i], so the documents of a pattern
+ * are computed from its located occurrences (see document_query); there is no document array.
  */
-class document_array {
+class document_structures {
 protected:
     document_map _documents; // the documents of the text
 
 public:
-    document_array() = default;
+    document_structures() = default;
 
     /**
      * @brief stores the documents of a text
      * @param documents the documents of the text
      */
-    explicit document_array(document_map documents) : _documents(std::move(documents)) {}
+    explicit document_structures(document_map documents) : _documents(std::move(documents)) {}
 
     // returns whether no documents are stored
     inline bool empty() const { return _documents.empty(); }
@@ -74,4 +76,4 @@ public:
     void load(std::istream& in) { _documents.load(in); }
 };
 
-#endif // MOVE_R_DATA_STRUCTURES_DOCUMENTS_DOCUMENT_ARRAY_HPP
+#endif // MOVE_R_DATA_STRUCTURES_DOCUMENTS_DOCUMENT_STRUCTURES_HPP

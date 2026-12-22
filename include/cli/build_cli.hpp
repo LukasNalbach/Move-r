@@ -34,6 +34,7 @@
 #define MOVE_R_CLI_BUILD_CLI_HPP
 
 #include <omp.h>
+#include <misc/threads.hpp>
 
 #include <algorithm>
 #include <array>
@@ -62,12 +63,12 @@ inline constexpr move_r_construction_mode default_construction_mode = _pfp;
 // the options shared by the build modes; a build mode derives its options from it
 struct build_cli_t {
     uint64_t balancing_parameter = move_r_params().a; // -balance
-    uint64_t num_threads = omp_get_max_threads(); // -p
+    uint64_t num_threads = num_allowed_cpus(); // -p
     move_r_construction_mode mode = default_construction_mode; // -c
     bool construction_mode_given = false; // whether -c was given (see build_with_fallback)
     fasta_option fasta = fasta_option::detect; // -fasta
     bool fasta_mode = false; // whether the input files are read in the FASTA mode (see read_input_files)
-    std::string fasta_alphabet = std::string(fasta_default_alphabet); // -A
+    std::string fasta_alphabet = std::string(fasta_default_alphabet); // -alphabet
     bool reorder_alphabet = true; // false <=> -keep-order (see move_r_params::reorder_alphabet)
     std::string index_base_name; // -o (default: the first input file)
     // the input files; more than one only in the FASTA mode, then they are concatenated
@@ -100,7 +101,7 @@ inline double read_nonnegative_number(cli_arguments& args, const std::string& op
 }
 
 /**
- * @brief reads one of the options -o, -p, -balance, -c, -m, -m-mds, -fasta, -A and -keep-order
+ * @brief reads one of the options -o, -p, -balance, -c, -m, -m-mds, -fasta, -alphabet and -keep-order
  * @param args the arguments, positioned after the option
  * @param option the option
  * @param cli the options
@@ -113,7 +114,7 @@ inline bool read_build_option(cli_arguments& args, const std::string& option, bu
     if (option == "-o") {
         cli.index_base_name = args.value(option);
     } else if (option == "-p") {
-        cli.num_threads = args.integer(option, 1, omp_get_max_threads());
+        cli.num_threads = args.integer(option, 1, num_allowed_cpus());
     } else if (option == "-balance") {
         cli.balancing_parameter = args.integer(option, min_balancing_parameter);
     } else if (option == "-c") {
@@ -131,7 +132,7 @@ inline bool read_build_option(cli_arguments& args, const std::string& option, bu
             throw std::runtime_error("cannot open or create " + path);
     } else if (option == "-fasta") {
         cli.fasta = read_fasta_option(args);
-    } else if (option == "-A") {
+    } else if (option == "-alphabet") {
         cli.fasta_alphabet = args.value(option);
     } else if (option == "-keep-order") {
         cli.reorder_alphabet = false;
@@ -172,14 +173,26 @@ inline void read_input_files(cli_arguments& args, build_cli_t& cli)
 // ############################# HELP #############################
 
 /**
- * @brief prints the options -fasta and -A
+ * @brief prints the option -alphabet <symbols> of the FASTA mode
+ * @param h the help printer
+ * @param default_alphabet the alphabet if the option is not given
+ */
+inline void print_alphabet_option(help_printer& h, std::string_view default_alphabet = fasta_default_alphabet)
+{
+    h.option("-alphabet <symbols>", "a string of symbols (default: " + (default_alphabet == fasta_default_alphabet
+        ? std::string("every printable character") : std::string(default_alphabet)) + ")",
+        "in the FASTA mode: the symbols kept verbatim");
+}
+
+/**
+ * @brief prints the options -fasta and -alphabet
  * @param h the help printer
  * @param fasta_explanation the explanation of -fasta
  */
 inline void print_fasta_options(help_printer& h, const std::string& fasta_explanation)
 {
     h.option_fasta(fasta_explanation);
-    h.option_fasta_alphabet();
+    print_alphabet_option(h);
 }
 
 /**
@@ -221,15 +234,16 @@ inline void print_build_measurement_options(help_printer& h, bool with_mds_measu
 // ############################# LOG #############################
 
 /**
- * @brief limits the number of threads to max(1, n / move_r_min_symbols_per_thread), opens the output file and logs
- *        the start of the build (see log_run_start); n is not known before the construction, its upper bound
- *        input_bytes + 1 is used
- * @param cli the options; path_index_file must be set
- * @param what what is built, e.g. "move-r"
- * @param parameters the parameters of the build, e.g. "s = locate-move, balance = 8"
- * @throws std::runtime_error "cannot create <path>"
+ * @brief limits the number of threads to max(1, n / move_r_min_symbols_per_thread) and logs the start of a run over
+ *        the input files (see log_run_start); n is not known before the construction, its upper bound input_bytes + 1
+ *        is used
+ * @param cli the options
+ * @param action what is done to the input files, e.g. "building move-r of"
+ * @param parameters the parameters of the run, e.g. "s = locate-move, balance = 8"
+ * @param path_output the path of the output file
  */
-inline void begin_build(build_cli_t& cli, const std::string& what, const std::string& parameters)
+inline void begin_run(build_cli_t& cli, const std::string& action, const std::string& parameters,
+    const std::string& path_output)
 {
     const uint64_t max_input_length = cli.input_bytes + 1;
 
@@ -241,16 +255,26 @@ inline void begin_build(build_cli_t& cli, const std::string& what, const std::st
         cli.num_threads = num_threads;
     }
 
-    cli.index_file.open(cli.path_index_file);
-    require_created(cli.index_file, cli.path_index_file);
-
     // real numbers are logged with 4 significant digits
     log_out() << std::setprecision(4);
     const uint64_t more_files = cli.path_input_files.size() - 1;
     const std::string input = cli.path_input_files[0] + (more_files == 0 ? "" : " and "
         + format_number(more_files) + (more_files == 1 ? " more file" : " more files"));
-    log_run_start("building " + what + " of", input, cli.input_bytes, cli.num_threads,
-        parameters + (cli.fasta_mode ? ", fasta = on" : ""), cli.path_index_file);
+    log_run_start(action, input, cli.input_bytes, cli.num_threads, parameters + (cli.fasta_mode ? ", fasta = on" : ""), path_output);
+}
+
+/**
+ * @brief opens the index file and logs the start of the build (see begin_run)
+ * @param cli the options; path_index_file must be set
+ * @param what what is built, e.g. "move-r"
+ * @param parameters the parameters of the build, e.g. "s = locate-move, balance = 8"
+ * @throws std::runtime_error "cannot create <path>"
+ */
+inline void begin_build(build_cli_t& cli, const std::string& what, const std::string& parameters)
+{
+    cli.index_file.open(cli.path_index_file);
+    require_created(cli.index_file, cli.path_index_file);
+    begin_run(cli, "building " + what + " of", parameters, cli.path_index_file);
 }
 
 /**
@@ -316,6 +340,9 @@ decltype(auto) build_with_fallback(move_r_construction_mode mode, bool construct
 struct fasta_cli_t {
     build_cli_t& cli; // the options
     fasta_sequence_data data; // the names and the boundaries of the sequences
+    // [0..f-1] the number of sequences of the i-th of the f input files (empty if there is only one input file, whose
+    // sequences may have been read from the pfp cache or by a construction that reads the file once)
+    std::vector<uint64_t> file_num_sequences;
     // the frequencies of the bytes in the text: [0..255] freq[c] = number of occurrences of the byte c
     std::array<uint64_t, 256> freq {};
     uint64_t text_size = 0; // length of the text
@@ -390,6 +417,7 @@ struct fasta_cli_t {
         progress.finish();
         log_phase_end(true, time, cli.measurement(), "time_scan_fasta");
         data = std::move(scan.data);
+        if (cli.path_input_files.size() > 1) file_num_sequences = std::move(scan.file_num_sequences);
         freq = scan.freq;
         text_size = scan.text_size;
         samples = std::move(scan.samples);

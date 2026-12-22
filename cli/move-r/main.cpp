@@ -43,6 +43,10 @@ int main(int argc, char** argv)
         { "extract-sa", move_r_extract_sa_description, move_r_extract_sa },
         { "extract-bwt", move_r_extract_bwt_description, move_r_extract_bwt },
         { "extract-rlbwt", move_r_extract_rlbwt_description, move_r_extract_rlbwt },
+        { "mems", move_r_mems_description, move_r_mems },
+        { "match-stats", move_r_match_stats_description, move_r_match_stats },
+        { "docs", move_r_docs_description, move_r_docs },
+        { "multi-mums", move_r_multi_mums_description, move_r_multi_mums },
         { "info", move_r_info_description, move_r_info }
     }, argc, argv);
 }

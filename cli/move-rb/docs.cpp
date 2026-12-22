@@ -36,7 +36,7 @@
 #include <string>
 
 #include <misc/cli_help.hpp>
-#include <move_rb/documents/docs_query_cli.hpp>
+#include <move_r/documents/docs_query_cli.hpp>
 #include <cli/index_cli.hpp>
 #include <cli/move_rb_cli.hpp>
 #include <cli/query_cli.hpp>
@@ -49,7 +49,7 @@ namespace {
 /** @brief the options of move-rb docs */
 struct docs_cli_t {
     query_options_t options; // -p, -o, -m
-    docs_query_cli_t docs; // -report, -top
+    docs_query_cli_t docs; // -list, -counts, -frequencies, -top
     std::string path_index_file;
     std::string path_patterns_file;
     std::ofstream output_file; // -o
@@ -65,7 +65,8 @@ void print_help(std::ostream& out)
     h.intro("move-rb docs: finds the documents that contain each pattern.",
         "move-rb docs [options] <index_file> <patterns_file>");
     h.group("arguments");
-    h.option("<index_file>", "", "an index built with move-rb build -docs (with -s locate-move or locate-rlzsa)");
+    h.option("<index_file>", "", "an index built with move-rb build in the FASTA mode, with a support that locates all "
+        "occurrences");
     h.option("<patterns_file>", "", patterns_file_help);
     h.group("what is computed");
     print_docs_query_options(h);
@@ -102,15 +103,14 @@ void run_queries(direct_ifstream& index_file)
     index_file.close();
     drop_from_page_cache(cli.path_index_file, true);
 
-    if (!index.has_documents())
-        throw std::runtime_error(cli.path_index_file + " has no documents (build it with move-rb build -docs)");
-
     const auto& fwd = index.forward_index();
+    document_structures owned; // the documents of the records, if the index stores none
+    const document_structures& docs = query_documents(index.documents(), index.seq_data(), cli.path_index_file, owned);
     const docs_query_run_t run { .options = cli.options, .output_file = cli.output_file,
         .path_index_file = cli.path_index_file, .path_patterns_file = cli.path_patterns_file,
         .measurement_name = "move_rb_" + std::string(move_r_support_name(support)) };
 
-    run_docs_queries(index.documents(), fwd.input_size(), cli.docs, run,
+    run_docs_queries(docs, fwd.input_size(), cli.docs, run,
         [&](const std::string& P, auto&& found) {
             auto ctx = fwd.query();
             bool occurs = true;
@@ -130,7 +130,6 @@ int move_rb_docs(int argc, char** argv)
         cli_arguments args(argc, argv);
         while (args.at_option()) read_option(args, args.next());
         if (args.remaining() != 2) throw usage_error("expected <index_file> and <patterns_file>");
-        check_docs_query_options(cli.docs);
         cli.path_index_file = args.next();
         cli.path_patterns_file = args.next();
         set_default_query_threads(cli.options);
@@ -138,8 +137,10 @@ int move_rb_docs(int argc, char** argv)
         require_readable(index_file, cli.path_index_file);
         const move_r_support support = read_move_rb_support(index_file);
 
-        if (support == _count || support == _locate_one)
-            throw std::runtime_error(cli.path_index_file + " has no documents (it was built with -s count or locate-one)");
+        if (support == _count) {
+            throw std::runtime_error(cli.path_index_file + " cannot locate all occurrences: move-rb docs needs a "
+                "support that locates all occurrences");
+        }
 
         open_output_file(cli.output_file, cli.options.path_output_file);
         const bool known = dispatch_move_rb_index<_require_all_occs>(support,

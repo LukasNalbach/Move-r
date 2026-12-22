@@ -36,12 +36,15 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <data_structures/documents/document_structures.hpp>
 #include <data_structures/elias_fano_bit_vector.hpp>
 #include <data_structures/interleaved_bit_aligned_vectors.hpp>
+#include <data_structures/lcp_interval_minima.hpp>
 #include <data_structures/min_tree.hpp>
 #include <move_data_structure/move_data_structure.hpp>
 #include <data_structures/pred_succ_block.hpp>
 #include <data_structures/pred_succ_occ.hpp>
+#include <data_structures/rank_select_set.hpp>
 #include <data_structures/run_sample_positions.hpp>
 #include <data_structures/wavelet_tree_prefix_sum.hpp>
 #include <rlz_ref/rlz.hpp>
@@ -81,6 +84,14 @@ enum move_r_support {
     _locate_one = 1, // computes exactly one occurrence per pattern
     _locate_move = 2, // locate support with a move data structure for Phi_inv (M_Phi_inv)
     _locate_rlzsa = 3, // locate support with a relative Lempel-Ziv encoding of the differential suffix array
+    // count support and the LCP minima of the input intervals of M_LF, for matching statistics and the lengths of
+    // maximal exact matches (see move_r/mems/matching_statistics.hpp)
+    _count_lcp = 8,
+    // _count_lcp and the suffix array samples at the starts and ends of the BWT runs, for matching statistics and
+    // maximal exact matches with one occurrence each (and _locate_one)
+    _locate_one_lcp = 9,
+    _locate_move_lcp = 10, // LCP minima and M_Phi_inv for locating all occurrences
+    _locate_rlzsa_lcp = 11, // LCP minima and the rlz of the differential suffix array for locating all occurrences
 
     // ##################### SUB-INDEXES OF A BIDIRECTIONAL INDEX (DON'T USE DIRECTLY) #####################
     _count_bi = 4, // only count support
@@ -109,18 +120,30 @@ struct move_r_support_info {
     bool mphi = false; // stores M_Phi and M_Phi_inv; M_Phi_inv stores the PLCP value at the start of each input interval as row 0
     bool SA_rlz = false; // stores an rlz of the differential suffix array
     bool only_SA_samples = false; // the suffix array samples are the only locate data structure stored
+    bool temporary_mphi_inv = false; // M_Phi_inv is built, but only during the construction
+    bool temporary_plcp = false; // the temporary M_Phi_inv stores the PLCP values as row 0
+    bool lcp_minima = false; // stores the LCP minima of the input intervals of M_LF
     move_pos_encoding_t mlf_enc = CACHE_LINES; // the encoding of M_LF (see move_pos_encoding_t)
 };
 
 // the rows of all locate-support types (see move_r_support_info)
 inline constexpr move_r_support_info move_r_supports[] = {
     { .support = _count, .name = "count", .file_suffix = "-count", .move_r_option = true, .mlf_enc = ELIAS_FANO },
-    { .support = _locate_one, .name = "locate_one", .file_suffix = "-locate-one", .move_r_option = true, .locate = true,
-        .one_occurrence = true, .mlf_enc = ELIAS_FANO },
+    { .support = _locate_one, .name = "locate_one", .file_suffix = "-locate-one", .locate = true, .one_occurrence = true,
+        .mlf_enc = ELIAS_FANO },
     { .support = _locate_move, .name = "locate_move", .file_suffix = "-locate", .move_r_option = true, .locate = true,
         .locate_move = true, .mlf_enc = ELIAS_FANO },
     { .support = _locate_rlzsa, .name = "locate_rlzsa", .file_suffix = "-rlzsa", .move_r_option = true, .locate = true,
         .SA_rlz = true, .mlf_enc = ELIAS_FANO },
+    { .support = _count_lcp, .name = "count_lcp", .file_suffix = "-count-lcp", .move_r_option = true,
+        .temporary_mphi_inv = true, .temporary_plcp = true, .lcp_minima = true },
+    { .support = _locate_one_lcp, .name = "locate_one_lcp", .file_suffix = "-locate-one-lcp", .locate = true,
+        .one_occurrence = true, .temporary_mphi_inv = true, .temporary_plcp = true,
+        .lcp_minima = true },
+    { .support = _locate_move_lcp, .name = "locate_move_lcp", .file_suffix = "-locate-move-lcp", .move_r_option = true,
+        .locate = true, .locate_move = true, .lcp_minima = true },
+    { .support = _locate_rlzsa_lcp, .name = "locate_rlzsa_lcp", .file_suffix = "-rlzsa-lcp", .move_r_option = true,
+        .locate = true, .SA_rlz = true, .temporary_mphi_inv = true, .temporary_plcp = true, .lcp_minima = true },
 
     // sub-indexes of a bidirectional index
     { .support = _count_bi, .name = "count_bi", .bidirectional = true },
@@ -142,7 +165,7 @@ consteval bool move_r_supports_consistent()
         }
 
         if ((s.one_occurrence || s.locate_move || s.SA_rlz || s.only_SA_samples) && !s.locate) return false;
-        if (s.mphi && !s.locate_move) return false;
+        if ((s.mphi && !s.locate_move) || (s.temporary_plcp && !s.temporary_mphi_inv)) return false;
         if ((s.mphi || s.only_SA_samples) && !s.bidirectional) return false;
     }
 
@@ -212,6 +235,10 @@ inline constexpr bool move_r_builds_runs_file(move_r_construction_mode mode) { r
 // maximum alphabet size for which the smaller symbols in a range of L' are counted with PSB_L', the byte alphabet; for
 // larger alphabets, a wavelet tree over L' is built (see move_r::WTPS_L_)
 inline constexpr uint64_t max_sigma_num_smaller_psb = uint64_t(1) << (8 * sizeof(uint8_t));
+
+// number of input intervals of M_LF that are scanned in each direction for a symbol when computing matching statistics,
+// before PSO_L' is queried
+inline constexpr uint64_t ms_max_scanned_intervals = 32;
 
 // minimum width (in runs) of a range of L' for which L_prev_min is queried (see L_prev_min_max_symbols)
 inline constexpr uint64_t min_width_L_prev_min = 96;
@@ -322,6 +349,13 @@ struct move_r_params {
     /* true <=> the symbols are mapped in decreasing order of their frequencies (the most frequent symbol is
        mapped to the smallest internal symbol); false <=> the mapping preserves the order of the symbols */
     bool reorder_alphabet = true;
+    /* (the supports with LCP minima only) number of input intervals of M_LF per group; the LCP minima of the groups
+       are stored in a range minimum tree (see lcp_interval_minima). To compute a minimum over a range of input
+       intervals, at most this many input intervals are scanned at each end */
+    uint64_t lcp_minima_group_size = 16;
+    /* (the supports with LCP minima only) the widths of the rows of the LCP minima in M_LF are chosen such that at most
+       one in this many input intervals is an exception (see lcp_interval_minima::choose_widths) */
+    uint64_t lcp_minima_min_intervals_per_exception = 50;
     // number of runs per block of PSB_L' in multiples of sigma (see pred_succ_block)
     uint64_t pred_succ_block_factor = 8;
     // number of occurrences of a symbol per block of PSO_L' (see pred_succ_occ)
@@ -357,17 +391,23 @@ struct move_r_params {
     // BWT run start (see move_r::revert_starts); 0 <=> the index stores none, and the text is reverted with one thread
     uint64_t revert_start_samples = default_revert_start_samples;
 
-    // (move_rb only) maximum size of the serialized context tables as a fraction of the serialized index size;
-    // 0 <=> none are built (see move_rb::build_context_tables)
+    // maximum size of the context tables as a fraction of the index size; 0 <=> none are built (see
+    // move_r::build_context_table and move_rb::build_context_tables)
     double context_table_share = 0.05;
 
     // (move_rb only) true <=> the context tables store only the patterns of the largest length for which they fit
     // into context_table_share, instead of all lengths up to it (see context_tables::single_length)
     bool context_tables_single_length = false;
 
-    // (move_rb with _locate_move or _locate_rlzsa only) the documents of the text; if set, the index stores them (see
-    // move_rb::documents)
+    /* the documents of the text; if set, the index stores them (see document_structures). The index has to locate all
+       occurrences, unless it has LCP minima and finds the multi-MUMs of the documents (see multi_mums_file) */
     const document_map* documents = nullptr;
+    /* with documents and LCP minima: if not empty, the multi-MUMs of length at least multi_mums_min_length that occur
+       in at least min(multi_mums_min_docs, number of documents) documents are written to this file (see
+       find_multi_mums); the default of multi_mums_min_docs is every document */
+    std::string multi_mums_file = "";
+    uint64_t multi_mums_min_length = 1;
+    uint64_t multi_mums_min_docs = std::numeric_limits<uint64_t>::max();
 
     // ##################### SET BY A BIDIRECTIONAL INDEX FOR ITS SUB-INDEXES (DON'T USE DIRECTLY) #####################
     uint64_t* peak_memory_usage = nullptr; // variable to store the peak memory usage in
@@ -393,8 +433,8 @@ inline const std::string& tmp_files_beside(const move_r_params& params)
  * The index stores M_LF, the move data structure for LF over the BWT L of T$, with L' (the symbol of each of its
  * r' input intervals) as row 0, and PSO_L' for the backward search steps. Depending on the locate support, it also
  * stores the suffix array samples at the starts (and ends) of the r BWT runs, M_Phi_inv with r'' and M_Phi with r'''
- * input intervals, or an rlz of the differential suffix array. The symbols of T are mapped to the internal symbols
- * [1..sigma-1]; 0 is the terminator $.
+ * input intervals, an rlz of the differential suffix array, or the LCP minima of the input intervals of M_LF. The
+ * symbols of T are mapped to the internal symbols [1..sigma-1]; 0 is the terminator $.
  *
  * Symbols are passed to and returned by the index as uint64_t. Whether the input uses a byte or an integer
  * alphabet is stored in the index (see byte_alphabet); the symbol type of the input is a template parameter
@@ -417,6 +457,17 @@ public:
     // true <=> the suffix array samples are the only locate data structure the index stores (see _locate_one_bi)
     static constexpr bool stores_only_SA_samples = support_info.only_SA_samples;
 
+    // true <=> M_Phi_inv is built, but released at the end of the construction (see construction::build_lcp_minima)
+    static constexpr bool has_temporary_mphi_inv = support_info.temporary_mphi_inv;
+
+    // true <=> the temporary M_Phi_inv stores the PLCP values as row 0; with _locate_move_lcp, M_Phi_inv stores them
+    // permanently
+    static constexpr bool has_temporary_plcp = support_info.temporary_plcp || support == _locate_move_lcp;
+
+    /* true <=> the construction needs the LCP values at the starts of the BWT runs; with _pfp, it reads them from the
+       runs file (see construction::read_lcp_run_pfp) */
+    static constexpr bool needs_LCP_run = has_mphi || has_temporary_plcp;
+
     /* encoding of M_LF (see move_pos_encoding_t); with ELIAS_FANO, the backward search moves (interval, offset)-pairs
        (see move_data_structure::move_offset) */
     static constexpr move_pos_encoding_t mlf_enc = support_info.mlf_enc;
@@ -424,9 +475,12 @@ public:
     using mlf_t = move_data_structure<mlf_enc, UNI>;
     // type of M_Phi and M_Phi_inv: the ELIAS_FANO encoding (see move_pos_encoding_t)
     using mphi_t = move_data_structure<ELIAS_FANO, UNI>;
-    // number of additional rows: L' for M_LF, the PLCP values for M_Phi_inv
-    static constexpr uint8_t mlf_num_rows = 1;
-    static constexpr uint8_t mphi_inv_num_rows = has_mphi ? 1 : 0;
+    // true <=> the index stores the LCP minima of the input intervals of M_LF (see _LCP_minima)
+    static constexpr bool has_lcp_minima = support_info.lcp_minima;
+    // number of additional rows: L' (and the LCP minima, see lcp_interval_minima) for M_LF, the PLCP values for
+    // M_Phi_inv
+    static constexpr uint8_t mlf_num_rows = has_lcp_minima ? 4 : 1;
+    static constexpr uint8_t mphi_inv_num_rows = (has_mphi || has_temporary_plcp) ? 1 : 0;
 
     // true <=> the index is a sub-index of a bidirectional index (see move_rb)
     static constexpr bool is_bidirectional = support_info.bidirectional;
@@ -438,8 +492,9 @@ public:
     // true <=> the index supports locate
     static constexpr bool supports_locate = support_info.locate;
 
-    // true <=> the suffix array samples at the BWT run boundaries are built (see _SA_run)
-    static constexpr bool builds_SA_samples = supports_locate;
+    // true <=> the suffix array samples at the BWT run boundaries are built (see _SA_run); with _count_lcp,
+    // build_lcp_minima releases them
+    static constexpr bool builds_SA_samples = supports_locate || has_lcp_minima;
     // true <=> the index supports locating multiple occurrences
     static constexpr bool supports_multiple_locate = supports_locate && !support_info.one_occurrence;
     // true <=> the index has an rlz of the differential suffix array
@@ -447,8 +502,9 @@ public:
     // true <=> the index supports random access to the suffix array (see SA)
     static constexpr bool has_SA_access = has_SA_rlz;
 
-    // true <=> the suffix array is also sampled at the ends of the BWT runs (see move_r_params::sample_run_ends)
-    static constexpr bool has_run_end_samples = is_bidirectional && builds_SA_samples;
+    /* true <=> the suffix array is also sampled at the ends of the BWT runs (see move_r_params::sample_run_ends): in a
+       sub-index of a bidirectional index and in an index with LCP minima that supports locate */
+    static constexpr bool has_run_end_samples = (is_bidirectional || has_lcp_minima) && supports_locate;
     // true <=> the index contains move data structures for Phi/Phi_inv
     static constexpr bool has_locate_move = support_info.locate_move;
     // true <=> SA_run_end is supported: from the samples at the ends of the BWT runs, or with _locate_move from SA_Phi_inv
@@ -525,7 +581,9 @@ protected:
     // [0..sigma-2] the inverse of _alphabet_order, i.e., _alphabet_order_inv[s - 1] = k <=> _alphabet_order[k - 1] = s
     interleaved_bit_aligned_vectors _alphabet_order_inv;
 
-    // M_LF, the move data structure for LF; row 0: [0..r'-1] L'[x] = the symbol of the x-th input interval (see L_)
+    /* M_LF, the move data structure for LF; row 0: [0..r'-1] L'[x] = the symbol of the x-th input interval (see L_);
+       with LCP minima, rows 1..3: min(x), top(x) - min(x) and the number of pairs of the x-th input interval (see
+       lcp_interval_minima) */
     mlf_t _M_LF;
 
     // data structures over L'; which of them are built depends on sigma and on the supported operations
@@ -537,8 +595,8 @@ protected:
        distinct symbols of L'[b..e] are the symbols L'[x] with x in [b, e] and prev(x) <= b */
     L_prev_min_t _L_prev_min;
 
-    // M_Phi_inv, the move data structure for Phi_inv; row 0 (has_mphi): [0..r''-1] the PLCP value at the start of
-    // the x-th input interval
+    // M_Phi_inv, the move data structure for Phi_inv; row 0 (has_mphi or has_temporary_plcp): [0..r''-1] the PLCP
+    // value at the start of the x-th input interval
     mphi_t _M_Phi_inv;
     // M_Phi, the move data structure for Phi (has_mphi)
     mphi_t _M_Phi;
@@ -555,13 +613,36 @@ protected:
        the run has length >= 2 and the ends of the runs are sampled) SA at its last position; bit_width(n) bits per
        sample; empty if the samples are stored in SA_Phi_inv */
     interleaved_bit_aligned_vectors _SA_run;
+    /* (the locate supports with LCP minima, instead of SA_run) [0..r'-1] field 0: SA[M_LF.p[x]] if the x-th input
+       interval of M_LF starts a BWT run, else 0; field 1: SA[M_LF.p[x + 1] - 1] if it ends one, else 0;
+       bit_width(n) bits per field */
+    interleaved_bit_aligned_vectors _SA_interval;
 
     // relative Lempel-Ziv encoding of the differential suffix array (see rlz_ref/rlz.hpp)
     rlz<_diff_access> _SA_rlz;
 
+    // the LCP minima of the input intervals of M_LF (see has_lcp_minima and lcp_interval_minima)
+    lcp_interval_minima _LCP_minima;
+
     // the starting positions, names and separator symbol of the sequences, empty unless the index was built from a
     // FASTA file (see data_structures/fasta_sequence_data.hpp)
     fasta_sequence_data _seq_data;
+    // the documents of the text, if move_r_params::documents was set (see document_structures)
+    document_structures _docs;
+    /* the bits of the flags byte of the index file: whether the alphabet is a byte alphabet, whether _docs is stored
+       and whether the context table is stored */
+    static constexpr uint8_t byte_alphabet_flag = 1;
+    static constexpr uint8_t documents_flag = 2;
+    static constexpr uint8_t context_table_flag = 8;
+
+    /* the context table (an index of its own only): the state of the backward search (see backward_search_state_t)
+       of each string of length _ctx_len that occurs in T, with which a search starts at the end of a pattern (see
+       context_table_search); 0 <=> no table */
+    uint64_t _ctx_len = 0;
+    // the keys of these strings: the symbols in base sigma, the first symbol most significant (see context_table_search)
+    rank_select_set _ctx_keys;
+    // [0..|_ctx_keys|-1] the states in the order of the keys: b, e, b_, e_, hat_b_ap_y, hat_e_ap_z, y + 1, z + 1
+    interleaved_bit_aligned_vectors _ctx_states;
 
     /* the revert starts, sorted by text position: [0..m-1] field 0: a BWT run start i, field 1: SA[i], with
        1 <= SA[i] <= n-2; SA[i] is the smallest such value at a run start in its range, where [0, n) is split into
@@ -606,7 +687,7 @@ protected:
      */
     typename mphi_t::row_widths_t mphi_inv_row_widths(uint64_t n) const
     {
-        if constexpr (has_mphi) {
+        if constexpr (has_mphi || has_temporary_plcp) {
             return { _plcp_row_width == 0 ? uint8_t(std::bit_width(n)) : _plcp_row_width };
         } else return {};
     }
@@ -776,6 +857,26 @@ public:
     // returns the bit width of an entry of SA_Phi_inv
     inline uint8_t width_SA_Phi_inv() const requires(has_locate_move) { return omega_idx; }
 
+    // returns the documents stored with the index (see move_r_params::documents)
+    inline const document_structures& documents() const { return _docs; }
+
+    // returns whether the index stores documents
+    inline bool has_documents() const { return !_docs.empty(); }
+
+    // returns the length of the strings of the context table (0: no table, see build_context_table)
+    inline uint64_t context_table_length() const { return _ctx_len; }
+
+    // returns the number of strings in the context table
+    inline uint64_t context_table_size() const { return _ctx_keys.num_ones(); }
+
+    /**
+     * @brief builds the context table (see _ctx_len) for the largest string length for which the table takes at most
+     *        share times the size of the index; no table if not even the strings of length 1 fit
+     * @param share the maximum size of the table as a fraction of the size of the index
+     * @param p the number of threads
+     */
+    void build_context_table(double share, uint64_t p);
+
     // returns the starting positions, names and separator symbol of the sequences of a FASTA input (see _seq_data)
     inline const fasta_sequence_data& seq_data() const { return _seq_data; }
 
@@ -815,7 +916,7 @@ public:
      */
     void log_data_structure_sizes() const;
 
-    /* logs the sizes of the main data structures: M_LF, L' and the data structures built on it, the move
+    /* logs the sizes of the main data structures: M_LF, L' and the data structures built on it, the LCP minima, the move
        data structures for Phi and Phi_inv and the suffix array samples and arrays (see log_component) */
     void log_main_structure_sizes() const;
 
@@ -826,7 +927,7 @@ public:
     /**
      * @brief adds the parameters on which the index size depends to the facts of the info modes, one per line:
      *        n and sigma (with the terminator), r, n/r, k' of each move data structure, the number of phrases of the
-     *        RLZ encoding and the number of FASTA sequences
+     *        RLZ encoding, the number of LCP minima and of FASTA sequences
      * @param facts the facts
      * @param suffix appended to the names of the quantities, e.g. "^R" for the index of the reversed text; n and sigma
      *        are only added if it is empty
@@ -865,11 +966,17 @@ public:
     // range-minimum tree over the previous occurrences of the symbols in L' (see _L_prev_min)
     inline const L_prev_min_t& L_prev_min() const { return _L_prev_min; }
 
+    // returns the LCP minima of the input intervals of M_LF
+    inline const lcp_interval_minima& LCP_minima() const requires(has_lcp_minima) { return _LCP_minima; }
+
     // returns SA_Phi_inv[x] (see _SA_Phi_inv)
     inline uint64_t SA_Phi_inv(uint64_t x) const requires(support == _locate_move) { return _SA_Phi_inv[x]; }
 
     // returns the positions in SA_run of the samples of the input intervals of M_LF (see run_sample_positions)
     inline const run_sample_positions& SA_run_pos() const { return _SA_run_pos; }
+
+    // fetches the suffix array samples of the x-th input interval of M_LF into the cache (see _SA_interval)
+    inline void prefetch_SA_interval(uint64_t x) const requires(has_lcp_minima && supports_locate) { _SA_interval.prefetch(x); }
 
     /**
      * @brief returns the suffix array sample at the starting position of the x-th input interval of M_LF
@@ -1092,6 +1199,40 @@ public:
             be_valid = false; // b,e reconstructed lazily by ensure_be()
         }
 
+        /**
+         * @brief matches the pattern P from the empty pattern: its last symbols from the context table (see
+         *        context_table_search), the others with prepend
+         * @tparam sym_t symbol type of the pattern
+         * @param P the pattern
+         * @return whether P occurs in the input (else the context is reset)
+         */
+        template <typename sym_t>
+        inline bool match(move_r_pattern_view<sym_t> P)
+        {
+            reset();
+            const int64_t matched = idx->context_table_search(P, bs);
+
+            if (matched < 0) {
+                reset();
+                return false;
+            }
+
+            l = uint64_t(matched);
+
+            for (uint64_t i = P.size() - l; i > 0; i--) {
+                if (!prepend(P[i - 1])) {
+                    reset();
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // matches a pattern given as a container (see match)
+        template <typename pat_t> requires(!move_r_is_pattern_view<std::remove_cvref_t<pat_t>>)
+        inline bool match(const pat_t& P) { return match(move_r_pattern_view_t<pat_t>(P)); }
+
         // returns the length of the currently matched pattern
         inline uint64_t length() const { return l; }
 
@@ -1173,6 +1314,18 @@ public:
      * @return the state (see backward_search_state_t)
      */
     inline backward_search_state_t empty_backward_search() const;
+
+    /**
+     * @brief sets bs to the state of the backward search for the last context_table_length() symbols of P, read from
+     *        the context table
+     * @tparam sym_t symbol type of the pattern
+     * @param P the pattern
+     * @param bs set to the state (unchanged if 0 is returned)
+     * @return the number of symbols matched: context_table_length(), or 0 if there is no table or P is shorter than its
+     *         strings; -1 if the last context_table_length() symbols of P do not occur in T
+     */
+    template <typename sym_t>
+    inline int64_t context_table_search(move_r_pattern_view<sym_t> P, backward_search_state_t& bs) const;
 
     /**
      * @brief prepends sym to the currently matched pattern P and adjusts the state of the backward search to the

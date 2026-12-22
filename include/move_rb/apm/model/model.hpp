@@ -54,6 +54,7 @@
 
 #include <move_rb/apm/query.hpp>
 #include <move_rb/apm/cigar.hpp>
+#include <move_rb/apm/edit_distance_matrix.hpp>
 #include <move_rb/apm/model/score_tables.hpp>
 #include <misc/fasta.hpp>
 #include <misc/parse.hpp>
@@ -191,7 +192,7 @@ struct apm_range_t {
  * A substitution of P[i] by the text symbol c is affected if i lies in range, P[i] is in from (or from is empty)
  * and c is in to (or to is empty); an insertion of P[i] if i lies in range and P[i] is in from (or from is empty);
  * a deletion between P[b - 1] and P[b] if b lies strictly inside range (see apm_costs_t::in_range); the opening of a
- * gap if the insertion or deletion that opens it is affected.
+ * gap if its first insertion or deletion is affected (also on the reverse strand, see apm_costs_t::opens_at_gap_end).
  */
 struct apm_cost_rule_t {
     uint8_t ops = 0;
@@ -224,11 +225,16 @@ enum apm_score_kind_t : uint8_t {
        where d is the mean distance between two substitutions that follow each other and s is the distance between the
        first and the last scored position (19 for the 20 positions of a protospacer); the two divisors are 1 for fewer
        than two substitutions, as in the MIT score */
-    APM_SCORE_MIT = 2
+    APM_SCORE_MIT = 2,
+    APM_SCORE_CFD = 3
 };
 
-/** @brief a factor of a score: substituting the symbol from at position pos of P by the text symbol to multiplies the
- *         score of the alignment by factor (at most 1; 0: the substitution is not allowed) */
+/**
+ * @brief a factor of a score: substituting the symbol from at position pos of P by the text symbol to multiplies the
+ *        score of the alignment by factor (at most 1; 0: the substitution is not allowed); a dash in to denotes the
+ *        insertion of from at position pos, and a dash in from the deletion of the text symbol to at the boundary
+ *        before position pos (see apm_score_t::bulge_factors)
+ */
 struct apm_score_factor_t {
     uint64_t pos = 0;
     char from = 0;
@@ -237,22 +243,29 @@ struct apm_score_factor_t {
 };
 
 /**
- * @brief a score of an alignment in [0, 1]: one factor per substitution, by its position in P and its symbols; the
- *        alignment is valid if its score is at least min_score
+ * @brief a score of an alignment in [0, 1]: one factor per substitution, by its position in P and its symbols, and with
+ *        the edit distance one per insertion and per deletion (see bulge_factors); the alignment is valid if its score
+ *        is at least min_score
  *
- * A substitution that no factor applies to is not allowed, so the factors state which substitutions the score covers.
+ * An operation that no factor applies to is not allowed, so the factors state which operations the score covers.
  * The search restricts the product of the factors, whose logarithm is a sum: a factor f has the cost
  * floor(-log10(f) * scale), and the cost bound is ceil(-log10(min_score) * scale), where scale is the largest number
- * with a cost bound of at most aprx_occ_max_err (see set_apm_min_score). The rounded costs also admit alignments whose
- * score is slightly below min_score, which the exact score discards (see apm_costs_t::score_reaches). With
- * APM_SCORE_MIT, the two further divisors are at least 1, so the product of the factors is an upper bound on the
- * score, and they restrict the number of substitutions (see max_substitutions).
+ * with a cost bound of at most aprx_occ_max_err or, with the edit distance, edit_distance_max_errors (see
+ * set_apm_min_score). The rounded costs also admit alignments whose score is slightly below min_score, which the exact
+ * score discards (see apm_costs_t::score_reaches); with insertions and deletions, the score of an occurrence is the
+ * largest score of its alignments. With APM_SCORE_MIT, the two further divisors are at least 1, so the product of the
+ * factors is an upper bound on the score, and they restrict the number of substitutions (see max_substitutions).
  */
 struct apm_score_t {
     apm_score_kind_t kind = APM_SCORE_NONE;
     double min_score = 0;
     double scale = 1; // a cost is the logarithm of a factor times this
     std::vector<apm_score_factor_t> factors;
+    std::optional<uint64_t> guide_offset; // with -crispr, factors are relative to the guide and do not set costs
+    /* the factors of the insertions (to is a dash) and of the deletions (from is a dash); a deletion before position
+       pos lies at the boundary between P[pos - 1] and P[pos] */
+    std::vector<apm_score_factor_t> bulge_factors;
+    uint64_t cfd_pam_length = 0; // the PAM length with the built-in CFD bulge table of the CLI
 
     // returns the cost of a factor in the search
     uint16_t cost_of(double factor) const;
@@ -350,19 +363,31 @@ apm_class_t parse_apm_class(std::string_view str);
 
 /**
  * @brief parses a score "cfd", "mit" or the path of a table with one line "<position> <symbol of P> <text symbol>
- *        <factor>" per substitution, separated by white space (see apm_score_t); min_score is not set
+ *        <factor>" per substitution, separated by white space, where a dash as the text symbol or as the symbol of P
+ *        denotes an insertion or a deletion (see apm_score_t); with "cfd", the factors of the insertions and the
+ *        deletions are those of Doench et al. (apm_score_tables::cfd_bulges); min_score is not set
  * @param str the name or the path
  */
 apm_score_t parse_apm_score(const std::string& str);
 
 /**
  * @brief sets the threshold of the score of a model and derives what its search needs: the scale of the costs, the
- *        cost bound and, with the MIT score, a counter of the substitutions (see apm_score_t)
+ *        cost bound and, with the MIT score, a counter of the substitutions (see apm_score_t); with the edit distance
+ *        and without a guide, it throws std::invalid_argument for the MIT score, which is defined only for
+ *        substitutions, and if the factor of an insertion or a deletion is so close to 1 that its cost is 0 (then a
+ *        valid alignment could have any number of them)
  * @param model the model, with a score
  * @param min_score the threshold, in (0, 1]
+ * @param metric the distance metric of the search
  * @return the cost bound of the search
  */
-uint16_t set_apm_min_score(apm_model_t& model, double min_score);
+uint16_t set_apm_min_score(apm_model_t& model, double min_score, distance_metric_t metric);
+
+// the part of a text window M that P is aligned against (see apm_costs_t::align_reusing)
+enum apm_window_part_t : uint8_t {
+    APM_WINDOW_PREFIX = 0, // the prefix M[0, len) (len >= 1) with the cheapest alignment, the shortest among them
+    APM_WHOLE_WINDOW = 1   // all of M
+};
 
 /**
  * @brief an error model compiled for one pattern P and the alphabet of an index: the cost of every operation at every
@@ -374,6 +399,11 @@ uint16_t set_apm_min_score(apm_model_t& model, double min_score);
  * substitution with a cost of at least tau (see tau()) as an error; the other substitutions and the matches by a class
  * are free. The counters of an alignment are packed into one lane per counter (see apm_counter_lane_bits), in one word
  * or, if they do not fit into one word, in apm_wide_counter_words words (see counter_words).
+ *
+ * The cost and the counters of opening a gap of insertions belong to its first insertion in the read. On the reverse
+ * strand, P is the reverse complement of the read, so they belong to the last insertion of the gap in P and are added
+ * when the gap is left or the alignment ends in it (see opens_at_gap_end). A gap of deletions lies at one boundary, so
+ * its opening is added when it is entered on both strands.
  */
 class apm_costs_t {
 protected:
@@ -382,13 +412,21 @@ protected:
     static constexpr uint64_t num_byte_values = uint64_t(std::numeric_limits<uint8_t>::max()) + 1; // the number of byte values
 
     // a label of the alignment DP with counters: the cost and the counters of an alignment of P[0, i) against M[0, j)
-    template <typename counters_t>
+    struct score_label_t {
+        double product = 1;
+        uint64_t first = std::numeric_limits<uint64_t>::max(), last = 0, count = 0;
+    };
+
+    struct no_score_t {};
+
+    template <typename counters_t, bool scored>
     struct label_t {
         uint16_t cost;
         uint8_t step;     // the operation into this label (see align_reusing)
         uint8_t state;    // the last operation: 0 (match or substitution), 1 (insertion) or 2 (deletion)
         uint32_t prev;    // index of the preceding label, or no_label
         counters_t counters; // packed counters
+        [[no_unique_address]] std::conditional_t<scored, score_label_t, no_score_t> score {};
     };
 
     static constexpr uint32_t no_label = std::numeric_limits<uint32_t>::max(); // the index of a missing label
@@ -412,7 +450,8 @@ protected:
        symbol of rank r (0 if it matches) */
     std::vector<uint16_t> _sub;
     /* the costs of the insertions, the deletions and of opening their gaps: [0..m-1] _ins[i] and _ins_open[i] of
-       P[i]; [0..m] _del[b] and _del_open[b] of boundary b (_del[0] = _del[m] = apm_forbidden) */
+       P[i] (the opening of a gap of insertions whose first insertion, or last one with _opens_at_gap_end, is P[i]);
+       [0..m] _del[b] and _del_open[b] of boundary b (_del[0] = _del[m] = apm_forbidden) */
     std::vector<uint16_t> _ins;
     std::vector<uint16_t> _del;
     std::vector<uint16_t> _ins_open;
@@ -452,17 +491,30 @@ protected:
     double _min_score = 0; // the smallest score of a valid alignment
     // the factors of the score: [0..m * _num_ranks - 1] _score[i * _num_ranks + r] of substituting P[i] by rank r
     std::vector<double> _score;
+    std::vector<double> _ins_score; // [0..m-1] _ins_score[i] is the factor of inserting P[i]
+    // [0..(m + 1) * _num_ranks - 1] _del_score[b * _num_ranks + r] is the factor of deleting rank r at boundary b
+    std::vector<double> _del_score;
+    /* with a score and without a guide: [0..(m + 1) * _num_ranks - 1] _del_of_rank[b * _num_ranks + r] is the cost of
+       deleting rank r at boundary b, and _del[b] the smallest of these costs */
+    std::vector<uint16_t> _del_of_rank;
+    bool _score_bulges = false; // the score has factors of the insertions and the deletions (with the edit distance)
+    bool _score_reverse = false; // a scored deletion uses the base to the right in guide orientation
     // the distance between the first and the last position of P a factor of the score applies to
     uint64_t _score_span = 0;
     bool _affine = false; // see is_affine
+    bool _opens_at_gap_end = false; // see opens_at_gap_end
     bool _bounds_costs = false; // see bounds_costs
     bool _prunes = false; // see prunes
     uint16_t _prune_slack = 0; // see prune_slack
     uint16_t _uniform_cost = 0; // see uniform_cost
+    bool _exact_first = false; // see exact_first
+    bool _exact_last = false; // see exact_last
     uint64_t _max_errors = 0; // max_errors(0, m)
     uint64_t _max_indels = 0; // max_num_errors(0, m, true)
 
     // ############################# INTERNAL METHODS #############################
+
+    bool score_reaches(double product, uint64_t first, uint64_t last, uint64_t count) const;
 
     /**
      * @brief returns an upper bound on the number of errors (or, if indels_only, of insertions and deletions) of a
@@ -478,8 +530,8 @@ protected:
        costs (see apm_cost_dp_t) */
     void choose_cost_dp(const apm_model_t& model);
 
-    /* returns the cost of each error if all substitutions, insertions and deletions have the same cost, there are no
-       counters and opening a gap has cost 0 and is not counted, else 0 */
+    /* returns the cost of each error if all substitutions, insertions and deletions have the same cost, which does not
+       depend on the deleted symbol, there are no counters and opening a gap has cost 0 and is not counted, else 0 */
     uint16_t compute_uniform_cost() const;
 
     /**
@@ -491,18 +543,20 @@ protected:
      * @param cigar if not nullptr, the CIGAR of the alignment is written to it
      * @param counters if not nullptr, the packed counters of the alignment are written to it
      * @param reuse see align_reusing
+     * @param part see align_reusing
      */
     template <typename counters_t, std::ranges::contiguous_range str_t>
     std::pair<uint64_t, uint64_t> align_without_counters(const str_t& M, cigar_t<uint8_t>* cigar, counters_t* counters,
-        uint64_t reuse) const;
+        uint64_t reuse, apm_window_part_t part) const;
 
     /**
      * @brief computes align_reusing for a model with counters
      * @tparam counters_t the type of the packed counters (see counter_words)
      * @tparam str_t contiguous range type of M (one byte per symbol)
      */
-    template <typename counters_t, std::ranges::contiguous_range str_t>
-    std::pair<uint64_t, uint64_t> align_with_counters(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse) const;
+    template <typename counters_t, bool scored, std::ranges::contiguous_range str_t>
+    std::pair<uint64_t, uint64_t> align_with_counters(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse,
+        apm_window_part_t part) const;
 
 public:
     // ############################# CONSTRUCTORS #############################
@@ -582,11 +636,29 @@ public:
     // returns the cost of inserting P[i]
     uint16_t ins(uint64_t i) const { return _ins[i]; }
 
+    // returns whether a valid alignment can contain an insertion or a deletion (else the Hamming distance applies)
+    bool allows_insertions_or_deletions() const;
+
     // returns the cost of a deletion at boundary b
     uint16_t del(uint64_t b) const { return _del[b]; }
 
-    // returns the cost of opening a gap of insertions at P[i]
+    // returns the cost of deleting a text symbol of rank r at boundary b
+    uint16_t del(uint64_t b, uint64_t r) const
+    {
+        if (!_score_bulges) return del(b);
+        if (r >= _num_ranks || _del_score[b * _num_ranks + r] < _min_score || del(b) == apm_forbidden) return apm_forbidden;
+        return _del_of_rank.empty() ? del(b) : _del_of_rank[b * _num_ranks + r];
+    }
+
+    // returns the cost of opening a gap of insertions at P[i], its first insertion (its last one if opens_at_gap_end())
     uint16_t ins_open(uint64_t i) const { return _ins_open[i]; }
+
+    // returns the cost added when a gap of insertions is entered at P[i]: ins_open(i), or 0 if opens_at_gap_end()
+    uint16_t ins_open_at_entry(uint64_t i) const { return _opens_at_gap_end ? 0 : _ins_open[i]; }
+
+    /* returns the cost added when a gap of insertions is left after P[i] or the alignment ends with it: ins_open(i) if
+       opens_at_gap_end(), else 0 */
+    uint16_t ins_open_at_exit(uint64_t i) const { return _opens_at_gap_end ? _ins_open[i] : 0; }
 
     // returns the cost of opening a gap of deletions at boundary b
     uint16_t del_open(uint64_t b) const { return _del_open[b]; }
@@ -618,9 +690,19 @@ public:
     template <typename counters_t = apm_narrow_counters>
     counters_t del_count(uint64_t b) const { return counters_t::first_words_of(_del_counts[b]); }
 
-    // returns the packed counter increments of opening a gap of insertions at P[i]
+    // returns the packed counter increments of opening a gap of insertions at P[i] (see ins_open)
     template <typename counters_t = apm_narrow_counters>
     counters_t ins_open_count(uint64_t i) const { return counters_t::first_words_of(_ins_open_counts[i]); }
+
+    // returns the packed counter increments added when a gap of insertions is entered at P[i] (see ins_open_at_entry)
+    template <typename counters_t = apm_narrow_counters>
+    counters_t ins_open_count_at_entry(uint64_t i) const
+    { return _opens_at_gap_end ? counters_t {} : ins_open_count<counters_t>(i); }
+
+    // returns the packed counter increments added when a gap of insertions is left after P[i] (see ins_open_at_exit)
+    template <typename counters_t = apm_narrow_counters>
+    counters_t ins_open_count_at_exit(uint64_t i) const
+    { return _opens_at_gap_end ? ins_open_count<counters_t>(i) : counters_t {}; }
 
     // returns the packed counter increments of opening a gap of deletions at boundary b
     template <typename counters_t = apm_narrow_counters>
@@ -688,6 +770,11 @@ public:
        deletion depend on the preceding operation) */
     bool is_affine() const { return _affine; }
 
+    /* returns whether the cost and the counters of opening a gap of insertions are added at its last insertion in P,
+       when the gap is left or the alignment ends in it, instead of at its first insertion: on the reverse strand (see
+       the class description) */
+    bool opens_at_gap_end() const { return _opens_at_gap_end; }
+
     // returns whether the edit-distance search computes the costs of the alignments with apm_cost_band (see apm_cost_dp_t)
     bool bounds_costs() const { return _bounds_costs; }
 
@@ -712,8 +799,16 @@ public:
      */
     uint16_t prune_slack() const { return _prune_slack; }
 
-    // returns whether the edit-distance search discards contexts by their costs (see apm_cost_dp_t and prune_slack)
+    /* returns whether the edit-distance search discards contexts by their costs (see apm_cost_dp_t and prune_slack); it
+       does not with exact_first() or exact_last() */
     bool prunes() const { return _prunes; }
+
+    /* returns whether no error is possible at P[0]: substituting P[0] by a symbol it does not match and inserting it
+       cost more than the cost bound, so every valid alignment starts with a match of P[0] */
+    bool exact_first() const { return _exact_first; }
+
+    // returns whether no error is possible at P[m - 1] (see exact_first), so every valid alignment ends with a match of it
+    bool exact_last() const { return _exact_last; }
 
     /**
      * @brief returns an upper bound on the number of errors in the search (see the class description) of a valid
@@ -767,8 +862,9 @@ public:
     { return align_reusing(M, cigar, 0); }
 
     /**
-     * @brief computes align_prefix, reusing the cells of the dynamic program in the columns [0..reuse] of the previous
-     *        string
+     * @brief computes align_prefix (with APM_WINDOW_PREFIX) or the cheapest valid alignment of P against all of M (with
+     *        APM_WHOLE_WINDOW, the result is (cost, |M|) or (bound() + 1, 0)), reusing the cells of the dynamic program
+     *        in the columns [0..reuse] of the previous string
      *
      * The cells are kept in thread_local storage: with reuse > 0, the previous call of align_reusing on this thread
      * must have been for this object and a string whose first reuse symbols are those of M (see locate_model, which
@@ -777,9 +873,11 @@ public:
      * @param M the text window
      * @param cigar if not nullptr, the CIGAR of the alignment is written to it
      * @param reuse the number of first symbols that M shares with the previous string (0: nothing is reused)
+     * @param part the part of M that P is aligned against
      */
     template <std::ranges::contiguous_range str_t>
-    std::pair<uint64_t, uint64_t> align_reusing(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse) const;
+    std::pair<uint64_t, uint64_t> align_reusing(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse,
+        apm_window_part_t part = APM_WINDOW_PREFIX) const;
 };
 
 /**
@@ -789,8 +887,9 @@ public:
  *        alignment that ends in it, and with counters, it also holds a lower bound on each counter; a cell is
  *        discarded if its cost exceeds the bound or a counter exceeds its bound
  *
- * The cost of opening a gap of insertions is added at its first position: when the gap is entered (read to the right)
- * or left (read to the left). The cost of opening a gap of deletions is added at its boundary. Row i corresponds to i
+ * The cost of opening a gap of insertions belongs to its first insertion, or to its last one with
+ * apm_costs_t::opens_at_gap_end; it is added when the gap is entered if this insertion is read first, else when the gap
+ * is left. The cost of opening a gap of deletions is added at its boundary. Row i corresponds to i
  * text symbols, column c to c symbols of the part (in apm_costs_t, the rows correspond to the positions of P).
  *
  * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
@@ -830,7 +929,6 @@ protected:
     // the costs of the operations on the part, indexed as the counters
     std::vector<uint16_t> _sub_vals;
     std::vector<uint16_t> _ins_vals;
-    std::vector<uint16_t> _del_vals;
     std::vector<uint16_t> _ins_open_in;  // [0.._len-1] added when a gap of insertions is entered at the c-th symbol
     std::vector<uint16_t> _ins_open_out; // [0.._len] added when a gap of insertions is left after c symbols
     std::vector<uint16_t> _del_open;     // [0.._len] added when a gap of deletions is opened after c symbols

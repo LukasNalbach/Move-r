@@ -146,8 +146,8 @@ void write_sam_record(string_appender& sam, const fasta_sequence_data& sequences
  * @param qual the qualities of the read (empty: none)
  * @param fwd the occurrences of the read
  * @param rc the occurrences of its reverse complement
- * @param write_seq whether SEQ and QUAL are written in the primary record (-seq)
- * @param best_only whether only the primary record is written (-best)
+ * @param write_seq whether SEQ and QUAL are written in the primary record (-sam-seq)
+ * @param best_only whether only the primary record is written (-primary-only)
  */
 template <cigar_mode_t cm>
 void write_sam_records(string_appender& sam, const fasta_sequence_data& sequences, uint64_t& last_sequence,
@@ -387,11 +387,12 @@ inline void write_string_records(string_appender& out, const fasta_sequence_data
 
 // ############################# EXACT OCCURRENCES #############################
 
-/** @brief the options -sam, -bed and -rc of the exact locate of move-r */
+/** @brief the options -sam, -bed and -no-revcompl of the exact locate of move-r */
 struct exact_alignment_cli_t {
     std::string path_sam_file; // -sam
     std::string path_bed_file; // -bed
-    bool reverse_complements = true; // -rc: with -sam or -bed, the reverse complement of each pattern is searched too
+    // false <=> -no-revcompl: with -sam or -bed, the reverse complement of each pattern is searched too
+    bool reverse_complements = true;
     std::ofstream sam_file; // -sam
     std::ofstream bed_file; // -bed
 
@@ -400,13 +401,13 @@ struct exact_alignment_cli_t {
 };
 
 /**
- * @brief prints the option -rc of exact locate
+ * @brief prints the option -no-revcompl of exact locate
  * @param h the help printer
  */
 inline void print_exact_alignment_input_option(help_printer& h)
 {
-    print_reverse_complements_option(h, exact_alignment_cli_t().reverse_complements, "with -sam or -bed: also search "
-        "the reverse complement of each pattern; its occurrences are written with the strand '-'");
+    h.option("-no-revcompl", "", "with -sam or -bed: do not also search the reverse complement of each pattern (else "
+        "its occurrences are written with the strand '-')");
 }
 
 /**
@@ -426,7 +427,7 @@ inline void print_exact_alignment_output_options(help_printer& h, const std::str
  * @brief reads an option of exact_alignment_cli_t
  * @param args the arguments, positioned after the option
  * @param option the option
- * @param exact the options -sam, -bed and -rc
+ * @param exact the options -sam, -bed and -no-revcompl
  * @return whether option is one of them
  * @throws usage_error if the value of the option is invalid
  */
@@ -434,7 +435,7 @@ inline bool read_exact_alignment_option(cli_arguments& args, const std::string& 
 {
     if (option == "-sam") exact.path_sam_file = args.value(option);
     else if (option == "-bed") exact.path_bed_file = args.value(option);
-    else if (option == "-rc") exact.reverse_complements = read_on_off(args, option);
+    else if (option == "-no-revcompl") exact.reverse_complements = false;
     else return false;
     return true;
 }

@@ -35,14 +35,19 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <random>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <data_structures/fasta_sequence_data.hpp>
 #include <misc/memory.hpp>
+#include <misc/temp_files.hpp>
 #include <move_data_structure/move_data_structure.hpp>
+#include <move_r/construction/text_alphabet.hpp>
+#include "test-fasta.hpp"
 #include "test-inputs.hpp"
 
 // the number of byte values
@@ -114,6 +119,41 @@ inline std::vector<uint64_t> split_into_sequences(inp_t& text, gen_t& gen)
     return starts;
 }
 
+/* a byte input is the text of a random FASTA file (see random_fasta_input), from which the index is built in the FASTA
+   mode, with probability 1 / fasta_inverse_probability */
+inline constexpr uint64_t fasta_inverse_probability = 8;
+
+// a random FASTA file whose text is the input of an index (see random_fasta_input)
+struct fasta_input_file {
+    std::string path; // the temporary file (empty: none)
+    std::string alphabet; // the alphabet of the transformation of the file into its text (see random_fasta_alphabet)
+    std::string text; // the text of the file (see reference_fasta_text)
+};
+
+/**
+ * @brief writes a random FASTA file of at most max_n bytes of sequences (see random_fasta_file) to a new temporary
+ *        file, if its text with a random alphabet (see random_fasta_alphabet) has at least min_n symbols and a byte
+ *        alphabet (see byte_alphabet_fits), else returns no file
+ * @param min_n the smallest length of the text
+ * @param max_n the largest length of the sequences
+ * @param gen random number generator
+ */
+template <typename gen_t>
+inline fasta_input_file random_fasta_input(uint64_t min_n, uint64_t max_n, gen_t& gen)
+{
+    fasta_input_file fasta;
+    fasta.alphabet = random_fasta_alphabet(gen);
+    const std::string file = random_fasta_file(max_n, num_byte_values - 1, gen);
+    fasta.text = reference_fasta_text(file, fasta_transform(fasta.alphabet, fasta_separator_symbol));
+    std::vector<bool> occurs(num_byte_values, false);
+    for (char c : fasta.text) occurs[uint8_t(c)] = true;
+    const uint64_t sigma = std::count(occurs.begin(), occurs.end(), true);
+    if (fasta.text.size() < std::max<uint64_t>(min_n, 1) || sigma > num_byte_values - move_r_min_mapped_symbol_pfp) return {};
+    fasta.path = temporary_file_path("move-r-test-fasta-");
+    std::ofstream(fasta.path, std::ios::binary) << file;
+    return fasta;
+}
+
 // the largest balancing parameter a random index is built with (the largest int16_t)
 inline constexpr uint64_t max_balancing_parameter = std::numeric_limits<int16_t>::max();
 // a random balancing parameter is min_balancing_parameter plus a log-normal value with these parameters (capped at
@@ -126,6 +166,9 @@ inline constexpr uint64_t min_pfp_input_size = 60;
 // an input of at least min_pfp_input_size symbols is built with _pfp with probability 1 / pfp_inverse_probability
 inline constexpr uint64_t pfp_inverse_probability = 8;
 
+// an index is built with random documents (see draw_documents) with probability 1 / documents_inverse_probability
+inline constexpr uint64_t documents_inverse_probability = 4;
+
 // the values of move_r_params::context_table_share a random index is built with (0: no context tables)
 inline constexpr std::array<double, 3> context_table_shares { 0.0, 0.1, 0.9 };
 
@@ -133,5 +176,7 @@ inline constexpr std::array<double, 3> context_table_shares { 0.0, 0.1, 0.9 };
 inline constexpr uint64_t max_document_ranges = 40;
 // the number of patterns a document check queries
 inline constexpr uint64_t num_document_queries = 64;
+// the largest length of a pattern of a document check, and the largest minimum length of a multi-MUM
+inline constexpr uint64_t max_document_pattern_length = 100;
 
 #endif

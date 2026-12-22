@@ -683,6 +683,17 @@ protected:
     void report_contexts(std::vector<context_ref_t<mode>>& ctxts_sorted, report_fnc_t& report) const;
 
     /**
+     * @brief reports every occurrence of every context with the length, the error count and the CIGAR index of the
+     *        context (a suffix array position in nested contexts is reported once per context)
+     * @tparam mode whether each occurrence is reported with a CIGAR index
+     * @tparam report_fnc_t type of the report function
+     * @param ctxts the contexts
+     * @param report the report function
+     */
+    template <cigar_mode_t mode, typename report_fnc_t>
+    void report_every_context(const std::vector<context_ref_t<mode>>& ctxts, report_fnc_t& report) const;
+
+    /**
      * @brief splits the union of the suffix array intervals of contexts into the maximal intervals in which every
      *        position is reported with the same context (the one with the fewest errors, the longest on ties)
      * @param ctxts_sorted the contexts, sorted by the starting positions of their suffix array intervals
@@ -879,15 +890,20 @@ protected:
 
     /**
      * @brief locates P with the error model params.costs: for every reported occurrence (pos, len, err), P has a valid
-     *        alignment against T[pos, pos + len) with cost err, and for every valid alignment that starts at a position
-     *        p, an occurrence with at most its cost is reported at most 2 * max_errors() + 1 positions away; the
-     *        occurrences are reported in increasing order of their positions
+     *        alignment against T[pos, pos + len) with cost err; the occurrences are reported in increasing order of
+     *        their positions. If no error is possible at the last symbol of P (see apm_costs_t::exact_last), one
+     *        occurrence is reported for every position at which a valid alignment ends, with the smallest cost of these
+     *        alignments; else if no error is possible at its first symbol (see apm_costs_t::exact_first), one for every
+     *        position at which a valid alignment starts. Otherwise, for every valid alignment that starts at a
+     *        position p, an occurrence with at most its cost is reported at most 2 * max_errors() + 1 positions away.
      *
      * If all errors have the same cost (see apm_costs_t::uniform_cost), the contexts are computed with search, which
      * drops the contexts covered by others; else with search_model, which discards contexts by their costs if
-     * apm_costs_t::prunes() is true. The occurrences are then filtered as with unit costs (see
-     * filter_edit_distance_occurrences); if no context was dropped, the occurrences that cover all others are kept
-     * instead (see select_covering_occurrences).
+     * apm_costs_t::prunes() is true. With an exact last symbol, P is aligned against the whole string of each context,
+     * every context reports all of its occurrences (see report_every_context), and the cheapest one per end is kept
+     * (see select_cheapest_per_end); with an exact first symbol, report_contexts reports the cheapest one per start.
+     * Otherwise, the occurrences are filtered as with unit costs (see filter_edit_distance_occurrences); if no context
+     * was dropped, the occurrences that cover all others are kept instead (see select_covering_occurrences).
      * @tparam mode whether each occurrence is reported with a CIGAR index
      * @tparam report_fnc_t type of the report function
      * @param P the pattern
@@ -903,7 +919,7 @@ protected:
      * @brief executes the searches of an error model (see apm_model_plan); in every step, the search is continued from
      *        each cell of the final column of the part within the bounds of the step (a context reached by the search
      *        from a shorter context is continued in that search, see process_part), so the result contains every text
-     *        string to which P has a valid alignment
+     *        string to which P has a valid alignment if apm_costs_t::prunes() is false
      *
      * After a step whose part is at the end of P in its direction, the later steps only extend the other end: the cells
      * of the final column of a path become members of the context of its first cell in the final column (see
@@ -930,8 +946,9 @@ protected:
      *    RIGHT) or at most that far to the right (dir is LEFT).
      * 2. A path is not extended further once every cell of its row outside the final column has a cost of at least
      *    the cost of such an inserted cell plus apm_costs_t::prune_slack.
-     * Only an inserted cell whose counters (see apm_cost_band::final_counters) do not exceed their bounds covers other
-     * cells, and with affine gaps (see apm_costs_t::is_affine), no cell of a path is discarded after a restart.
+     * Only an inserted cell whose string is not empty (an alignment of P against the empty string inserts all of P
+     * and is no occurrence) and whose counters (see apm_cost_band::final_counters) do not exceed their bounds covers
+     * other cells, and with affine gaps (see apm_costs_t::is_affine), no cell of a path is discarded after a restart.
      *
      * @tparam matrix_word_t word type of the edit-distance matrix
      * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)

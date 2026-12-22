@@ -275,6 +275,34 @@ inline auto move_r<support>::empty_backward_search() const -> backward_search_st
 }
 
 template <move_r_support support>
+template <typename sym_t>
+inline int64_t move_r<support>::context_table_search(move_r_pattern_view<sym_t> P, backward_search_state_t& bs) const
+{
+    if (_ctx_len == 0 || P.size() < _ctx_len) return 0;
+    const uint64_t first = P.size() - _ctx_len;
+    uint64_t key = 0;
+
+    for (uint64_t i = 0; i < _ctx_len; i++) {
+        const uint64_t sym = map_symbol(P[first + i]);
+        // the terminator 0 also stands for a symbol that does not occur in the input (see map_symbol)
+        if (sym == 0) return -1;
+        key = key * sigma + sym;
+    }
+
+    const uint64_t x = _ctx_keys.index_of(key);
+    if (x == _ctx_keys.num_ones()) return -1;
+    bs.b = _ctx_states.template get<0, uint64_t>(x);
+    bs.e = _ctx_states.template get<1, uint64_t>(x);
+    bs.b_ = _ctx_states.template get<2, uint64_t>(x);
+    bs.e_ = _ctx_states.template get<3, uint64_t>(x);
+    bs.hat_b_ap_y = _ctx_states.template get<4, uint64_t>(x);
+    bs.hat_e_ap_z = _ctx_states.template get<5, uint64_t>(x);
+    bs.y = int64_t(_ctx_states.template get<6, uint64_t>(x)) - 1;
+    bs.z = int64_t(_ctx_states.template get<7, uint64_t>(x)) - 1;
+    return int64_t(_ctx_len);
+}
+
+template <move_r_support support>
 inline bool move_r<support>::backward_search_step_mapped(uint64_t i_sym, backward_search_state_t& bs) const
 {
     auto& [b, e, b_, e_, hat_b_ap_y, hat_e_ap_z, y, z] = bs;
@@ -340,8 +368,11 @@ template <typename sym_t>
 uint64_t move_r<support>::count(move_r_pattern_view<sym_t> P) const
 {
     backward_search_state_t bs = empty_backward_search();
+    // the last symbols of P are matched with the context table
+    const int64_t matched = context_table_search(P, bs);
+    if (matched < 0) return 0;
 
-    for (int64_t i = int64_t(P.size()) - 1; i >= 0; i--) {
+    for (int64_t i = int64_t(P.size()) - matched - 1; i >= 0; i--) {
         if (!backward_search_step(P[i], bs)) return 0;
     }
 
@@ -355,8 +386,11 @@ template <typename report_fnc_t, typename sym_t>
 void move_r<support>::locate(move_r_pattern_view<sym_t> P, report_fnc_t report) const requires(supports_multiple_locate)
 {
     backward_search_state_t bs = empty_backward_search();
+    // the last symbols of P are matched with the context table
+    const int64_t matched = context_table_search(P, bs);
+    if (matched < 0) return;
 
-    for (int64_t i = int64_t(P.size()) - 1; i >= 0; i--) {
+    for (int64_t i = int64_t(P.size()) - matched - 1; i >= 0; i--) {
         if (!backward_search_step(P[i], bs)) return;
     }
 

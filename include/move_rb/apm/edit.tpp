@@ -440,6 +440,21 @@ void apm_edit<idx_t, query_support>::report_contexts(std::vector<context_ref_t<m
 }
 
 template <typename idx_t, query_support_t query_support>
+template <cigar_mode_t mode, typename report_fnc_t>
+void apm_edit<idx_t, query_support>::report_every_context(const std::vector<context_ref_t<mode>>& ctxts,
+    report_fnc_t& report) const
+{
+    for (const context_ref_t<mode>& ref : ctxts) {
+        const node_t& node = node_of<mode>(ref);
+
+        node.ctx.locate_phase().locate([&](uint64_t occ) {
+            if constexpr (mode == CIGAR) report({occ, node.match_len(), node.ctx.errors(), cigar_idx_of<mode>(ref)});
+            else                         report({occ, node.match_len(), node.ctx.errors()});
+        });
+    }
+}
+
+template <typename idx_t, query_support_t query_support>
 template <cigar_mode_t mode>
 auto apm_edit<idx_t, query_support>::effective_intervals(const std::vector<context_ref_t<mode>>& ctxts_sorted)
     -> std::vector<occurrence_interval_t>
@@ -939,17 +954,28 @@ void apm_edit<idx_t, query_support>::count_at_text_ends(const inp_t& P, uint64_t
     locate_at_text_ends<NO_CIGAR>(P, m, k, collect, cigars);
     if (end_occ.empty()) return;
     const uint64_t n = _index.n - 1;
+    const uint64_t w = std::min<uint64_t>(n, m + k); // the length of a window (see text_end_windows)
     auto [left_beg, left, right] = text_end_windows(m, k);
 
+    // a separator follows the first window if it is shorter than w and does not end at the end of the text (the
+    // terminator follows the last window)
+    const bool left_before_separator = left.size() < w && left_beg + left.size() < n;
+    const uint8_t sep = _index.seq_data().separator_sym();
+
     for (const aprx_occ_t<NO_CIGAR>& o : end_occ) {
-        /* a string that the search reports at the position of o has at most m + k symbols and no separator, so it is a
-           prefix of the window from this position on; then the suffix array interval of the window lies in the
-           interval of the string and in no interval of another string (the intervals of strings are nested or
-           disjoint), so it lies in the effective interval with the errors of the search at this position */
+        /* S: the window from the position of o on, followed by the separator if one follows it in the text. The strings
+           that the search reports at this position are the reported strings that are prefixes of S (they have at most
+           m + k symbols and no separator). The first position of the suffix array interval of S lies in the interval
+           of no other reported string: such an interval would lie in the interval of S (the intervals of strings are
+           nested or disjoint), so its string would continue S, which is impossible if S has m + k symbols or ends with
+           the separator; if the terminator follows S, the first position is the position of o (the terminator is the
+           smallest symbol). So the first position lies in the effective interval with the errors of the search at the
+           position of o */
         const bool at_left = o.pos() == left_beg;
         const inp_t& window = at_left ? left : right;
         auto first = at_left ? window.begin() : window.end() - (n - o.pos());
         search_context_t<COUNT> ctx(_index);
+        if (at_left && left_before_separator) ctx = std::get<0>(ctx.template extend_one_sided<LEFT>(sep));
         for (auto it = window.end(); it != first;) ctx = std::get<0>(ctx.template extend_one_sided<LEFT>(*--it));
         const uint64_t beg = std::get<0>(ctx.forward_sa_interval());
         auto iv = std::upper_bound(ivs.begin(), ivs.end(), beg, [](uint64_t b, const occurrence_interval_t& x) { return b < x.beg(); });

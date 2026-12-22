@@ -39,19 +39,23 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 
 #include <gtest/gtest.h>
 #include <gtl/phmap.hpp>
 #include <move_rb/move_rb.hpp>
-#include <move_rb/documents/documents.hpp>
+#include <move_r/documents/documents.hpp>
+#include <move_r/mems/mems.hpp>
 #include <move_rb/apm/query.hpp>
 #include <move_rb/apm/query_cli.hpp>
 #include <move_rb/apm/model/model.hpp>
+#include <misc/fasta.hpp>
 #include <ips2ra.hpp>
 #include "test-references.hpp"
 #include "test-patterns.hpp"
 #include "test-fuzz.hpp"
 #include "test-inputs.hpp"
+#include "test-documents.hpp"
 #include "test-index-references.hpp"
 #include "test-parameters.hpp"
 #include "test-revert.hpp"
@@ -77,22 +81,20 @@ inline constexpr uint64_t min_fuzz_input_size = 256;
 inline thread_local std::lognormal_distribution<double> a_distrib(balancing_parameter_log_mean,
     balancing_parameter_log_deviation);
 
+/* a byte input has planted copies of a guide (see planted_guide_text) with probability 1 /
+   planted_guide_inverse_probability, and then half of its edit queries with an error model are CRISPR-like (see
+   random_crispr_query) */
+inline constexpr uint64_t planted_guide_inverse_probability = 4;
 // a byte input is split into sequences (see split_into_sequences) with probability 1 / sequences_inverse_probability
 inline constexpr uint64_t sequences_inverse_probability = 4;
-/* the input of an index-operations check has an integer alphabet of at least move_r_params::min_sigma_L_prev_min
-   symbols (L_prev_min is built) and large_alphabet_symbol_occurrences times as many symbols, with probability 1 /
-   large_alphabet_inverse_probability */
-inline constexpr uint64_t large_alphabet_inverse_probability = 16;
+/* an integer input of at least large_alphabet_symbol_occurrences * move_r_params::min_sigma_L_prev_min symbols has an
+   alphabet of at least move_r_params::min_sigma_L_prev_min symbols (L_prev_min is built) */
 inline constexpr uint64_t large_alphabet_symbol_occurrences = 4;
-/* the input of an approximate-matching check without an error model has between long_text_min_length and
-   long_text_max_length symbols (so that a position in a pattern can exceed 16 bits) with probability 1 /
-   long_text_inverse_probability */
-inline constexpr uint64_t long_text_inverse_probability = 32;
-inline constexpr uint64_t long_text_min_length = uint64_t(1) << std::numeric_limits<uint16_t>::digits;
-inline constexpr uint64_t long_text_max_length = 2 * long_text_min_length;
-// TEST(test_move_rb, parallel_construction): the inputs have input_symbols_per_thread symbols per thread of the
-// construction, which then uses all of its threads (see move_r::construction::limit_num_threads)
+/* TEST(test_move_rb, large_inputs): the inputs have at least input_symbols_per_thread symbols per thread of the
+   construction, which then uses all of its threads (see move_r::construction::limit_num_threads), and more than
+   long_text_min_length symbols, so that a position in the text exceeds 16 bits; the largest input has twice as many */
 inline constexpr uint64_t input_symbols_per_thread = 2 * move_r_min_symbols_per_thread;
+inline constexpr uint64_t long_text_min_length = uint64_t(1) << std::numeric_limits<uint16_t>::digits;
 
 // the largest length of a random pattern
 inline constexpr uint64_t max_pattern_length = 100;
@@ -116,8 +118,24 @@ inline constexpr uint64_t changed_option_inverse_probability = 8;
 // the k of the search scheme of a query with an error model is smaller than the one the model needs (see
 // apm_costs_t::max_errors) with probability 1 / too_few_errors_inverse_probability
 inline constexpr uint64_t too_few_errors_inverse_probability = 8;
-// the error model of a query with the Hamming distance is a score (see random_score) with probability 1 / score_inverse_probability
+// the error model of eligible Hamming and edit queries is a score with probability 1 / score_inverse_probability
 inline constexpr uint64_t score_inverse_probability = 4;
+// the largest cost bound of a query with a score of the insertions and the deletions (see random_score)
+inline constexpr uint64_t max_gapped_score_bound = 3;
+// a query with a score of the insertions and the deletions also has counters of both with probability 1 /
+// score_counters_inverse_probability
+inline constexpr uint64_t score_counters_inverse_probability = 2;
+// the largest number of bulges of -crispr in verify_crispr_options
+inline constexpr uint64_t max_crispr_option_bulges = 2;
+// the value of -crispr is malformed with probability 1 / malformed_crispr_inverse_probability (see
+// verify_crispr_options)
+inline constexpr uint64_t malformed_crispr_inverse_probability = 4;
+// the value of -min-score in verify_crispr_options is a multiple of 1 / min_score_steps in (0, 1]
+inline constexpr uint64_t min_score_steps = 100;
+// the largest number of windows of a query with an error model on which apm_cost_band is checked (see verify_cost_band)
+inline constexpr uint64_t cost_band_windows_per_query = 64;
+// the number of windows of a query with an error model and the edit distance that are aligned (see verify_alignments)
+inline constexpr uint64_t alignment_windows_per_query = 8;
 
 // the number of consecutive fuzz iterations with the same support, and with the same input type (see cycle_profiles
 // and cycle_input_types)
@@ -130,48 +148,55 @@ inline constexpr uint64_t context_check_num_patterns = 64;
 inline constexpr uint64_t context_check_max_length_factor = 3;
 inline constexpr uint64_t context_check_max_length = 40;
 
-// verify_extend runs n / input_symbols_per_sequence sequences, in [min_num_sequences, max_num_sequences] (not
-// thorough: num_sequences_not_thorough), of num_ops_per_sequence extensions each
+// verify_extend runs n / input_symbols_per_sequence sequences, at most max_reference_symbols / n (the naive references
+// read about n symbols per extension), in [min_num_sequences, max_num_sequences] (not thorough:
+// num_sequences_not_thorough), of num_ops_per_sequence extensions each
 inline constexpr uint64_t input_symbols_per_sequence = 8;
 inline constexpr uint64_t min_num_sequences = 4;
 inline constexpr uint64_t max_num_sequences = 200;
 inline constexpr uint64_t num_sequences_not_thorough = 8;
 inline constexpr uint64_t num_ops_per_sequence = 32;
 
-/* verify_algorithm runs n / input_symbols_per_query queries, at most max_reference_symbols / n (the naive references
-   read about n symbols per query), in [min_num_queries, max_num_queries] (not thorough: num_queries_not_thorough) */
+/* verify_queries runs n / input_symbols_per_query queries of each kind (see query_kind_t), at most max_reference_symbols
+   / r for a kind whose naive reference reads about r symbols per query (with the Hamming distance n, with the edit
+   distance n * max_pattern_length), in [min_num_queries, max_num_queries] (not thorough:
+   num_queries_not_thorough); the reference of a query with an error model reads about n * max_pattern_length symbols,
+   and there are at most max_model_reference_symbols / (n * max_pattern_length) of them, also none */
 inline constexpr uint64_t input_symbols_per_query = 4;
 inline constexpr uint64_t max_reference_symbols = uint64_t(1) << 22;
+inline constexpr uint64_t max_model_reference_symbols = uint64_t(1) << 18;
 inline constexpr uint64_t min_num_queries = 16;
 inline constexpr uint64_t max_num_queries = 1'500;
 inline constexpr uint64_t num_queries_not_thorough = 8;
+
+// the largest min_occ (the k of the k-MEMs) verify_report_long_mems checks (see report_long_mems)
+inline constexpr uint64_t max_kmem_min_occ = 4;
+
+/* verify_report_long_mems checks at most mems_num_patterns patterns (at most max_reference_symbols / (n *
+   max_pattern_length), also none: its naive references read about n symbols per position of a pattern) with a minimum
+   MEM length of at most mems_max_min_length, processes at most mems_max_num_interleaved patterns alternately and builds
+   context tables of k at most mems_max_kmer_length */
+inline constexpr uint64_t mems_num_patterns = 32;
+inline constexpr uint64_t mems_max_min_length = 6;
+inline constexpr uint64_t mems_max_num_interleaved = 12;
+inline constexpr uint64_t mems_max_kmer_length = 6;
 
 // symbol type of an input container
 template <typename inp_t>
 using sym_of = typename inp_t::value_type;
 
-// the part of move_rb one fuzz iteration checks (see build_and_verify_move_rb)
-enum move_rb_test_t {
-    // the construction, extend, for_each_extension, prepare_extend_all and the context tables
-    _test_index_operations,
-    // random documents of the input and the document queries (see document_query)
-    _test_documents,
+// the kinds of the queries of an index (see verify_queries)
+enum query_kind_t : uint64_t {
     // count_hamming_dist, count_hamming_dist_histogram, locate and locate<CIGAR> with the Hamming distance
-    _test_apm_hamming,
-    // locate and locate<CIGAR> with the edit distance
-    _test_apm_edit,
-    // _test_apm_hamming with a random error model (see random_error_model)
-    _test_apm_hamming_model,
-    // _test_apm_edit with a random error model
-    _test_apm_edit_model
+    _hamming_query,
+    // count_edit_dist, count_edit_dist_histogram, locate and locate<CIGAR> with the edit distance
+    _edit_query,
+    // _hamming_query with a random error model (see random_error_model)
+    _hamming_model_query,
+    // _edit_query with a random error model
+    _edit_model_query,
+    _num_query_kinds
 };
-
-// true <=> test is an approximate-matching test (these are run with byte alphabets only)
-inline constexpr bool is_apm_test(move_rb_test_t test)
-{
-    return test == _test_apm_hamming || test == _test_apm_edit || test == _test_apm_hamming_model
-        || test == _test_apm_edit_model;
-}
 
 // returns the symbols of a container of 1-byte symbols as bytes
 template <typename inp_t>
@@ -263,8 +288,8 @@ void verify_construction(
 
         // the SA samples are stored at the run boundaries only (see move_r::run_starts_at)
         for (uint64_t x = 0; x < num_intervals; x++) {
-            if (bwd.run_starts_at(x)) EXPECT_LE(bwd.SA_run_start(x), n);
-            if (bwd.run_ends_at(x)) EXPECT_LE(bwd.SA_run_end(x), n);
+            if (bwd.run_starts_at(x)) { EXPECT_LE(bwd.SA_run_start(x), n); }
+            if (bwd.run_ends_at(x)) { EXPECT_LE(bwd.SA_run_end(x), n); }
         }
     }
 
@@ -471,8 +496,8 @@ void verify_extend(const move_rb<support>& index, const inp_t& input,
     static constexpr query_support_t query_support = idx_t::supports_locate ? LOCATE : COUNT;
     uint64_t n = input.size();
 
-    uint64_t num_sequences = thorough
-        ? std::clamp<uint64_t>(n / input_symbols_per_sequence, min_num_sequences, max_num_sequences)
+    uint64_t num_sequences = thorough ? std::clamp<uint64_t>(std::min(n / input_symbols_per_sequence,
+        max_reference_symbols / (n * num_ops_per_sequence)), min_num_sequences, max_num_sequences)
         : num_sequences_not_thorough;
 
     // [0..num_sequences-1] the seed of the random number generator of each sequence
@@ -657,52 +682,395 @@ inline void verify_parsed_model(const apm_model_t& parsed, const random_model_t&
 }
 
 /**
- * @brief checks the approximate-matching queries of one pattern against the naive references: with the Hamming
- *        distance count_hamming_dist, count_hamming_dist_histogram, locate, locate<CIGAR> (the occurrences and every
- *        CIGAR) and locate_strand, with which move-rb writes its alignments, with the edit distance count_edit_dist,
- *        count_edit_dist_histogram, locate or locate<CIGAR> and (without an error model) locate_strand (see
- *        verify_edit_occurrences, or with an error model:
- *        every occurrence is a valid alignment with the reported cost and lies in one sequence, no position is
- *        reported twice, and every valid alignment that starts at p has an occurrence with at most its cost that starts
- *        at most 2 * max_errors() + 1 positions away); the queries must throw std::invalid_argument if the pattern is
- *        too short for the search scheme (see fits_search_scheme; without an error model only for k > 0, the exact
- *        search does not use the scheme), if the k of the scheme is smaller than the one the error model needs, or if
- *        the index has no byte alphabet and the query uses the edit distance or a model
+ * @brief checks that two compiled models are the same: their pattern, bound, metric, ranks, classes, the costs and the
+ *        counters of every operation at every position, the bounds of the counters and the values derived from them
+ * @param a the first model
+ * @param b the second model
+ * @param what the models, for the failure messages
+ */
+inline void expect_equal_compiled_models(const apm_costs_t& a, const apm_costs_t& b, const std::string& what)
+{
+    ASSERT_EQ(a.length(), b.length()) << what;
+    ASSERT_EQ(a.num_ranks(), b.num_ranks()) << what;
+    ASSERT_EQ(a.num_counters(), b.num_counters()) << what;
+    ASSERT_EQ(a.counter_words(), b.counter_words()) << what;
+    const uint64_t m = a.length(), num_ranks = a.num_ranks();
+    EXPECT_TRUE(a.bound() == b.bound() && a.metric() == b.metric() && a.tau() == b.tau()) << what;
+    EXPECT_TRUE(a.max_errors() == b.max_errors() && a.max_indels() == b.max_indels()) << what;
+    EXPECT_TRUE(a.exact_first() == b.exact_first() && a.exact_last() == b.exact_last()) << what;
+    EXPECT_TRUE(a.scores() == b.scores() && a.is_affine() == b.is_affine() && a.opens_at_gap_end() == b.opens_at_gap_end())
+        << what;
+    EXPECT_TRUE(a.bounds_costs() == b.bounds_costs() && a.uniform_cost() == b.uniform_cost()
+        && a.prune_slack() == b.prune_slack() && a.prunes() == b.prunes()) << what;
+    for (uint64_t c = 0; c < num_byte_values; c++) EXPECT_EQ(a.rank(uint8_t(c)), b.rank(uint8_t(c))) << "rank of " << c << ", " << what;
+    for (uint64_t j = 0; j < a.num_counters(); j++) EXPECT_EQ(a.counter_bound(j), b.counter_bound(j)) << "counter " << j << ", " << what;
+
+    for (uint64_t i = 0; i < m; i++) {
+        const std::string at = "P[" + std::to_string(i) + "], " + what;
+        EXPECT_TRUE(a.symbol(i) == b.symbol(i) && a.ins(i) == b.ins(i) && a.ins_open(i) == b.ins_open(i)) << at;
+
+        for (uint64_t r = 0; r < num_ranks; r++) {
+            EXPECT_TRUE(a.matches(i, r) == b.matches(i, r) && a.sub(i, r) == b.sub(i, r)) << "rank " << r << ", " << at;
+        }
+    }
+
+    for (uint64_t x = 0; x <= m; x++) {
+        const std::string at = "boundary " + std::to_string(x) + ", " + what;
+        EXPECT_TRUE(a.del(x) == b.del(x) && a.del_open(x) == b.del_open(x)) << at;
+        for (uint64_t r = 0; r < num_ranks; r++) EXPECT_EQ(a.del(x, r), b.del(x, r)) << "rank " << r << ", " << at;
+    }
+
+    a.with_counters([&]<typename counters_t>() {
+        for (uint64_t i = 0; i < m; i++) {
+            EXPECT_TRUE(a.template sub_count<counters_t>(i) == b.template sub_count<counters_t>(i)
+                && a.template ins_count<counters_t>(i) == b.template ins_count<counters_t>(i)
+                && a.template ins_open_count<counters_t>(i) == b.template ins_open_count<counters_t>(i))
+                << "the counters of P[" << i << "], " << what;
+        }
+
+        for (uint64_t x = 0; x <= m; x++) {
+            EXPECT_TRUE(a.template del_count<counters_t>(x) == b.template del_count<counters_t>(x)
+                && a.template del_open_count<counters_t>(x) == b.template del_open_count<counters_t>(x))
+                << "the counters of boundary " << x << ", " << what;
+        }
+    });
+}
+
+/**
+ * @brief checks the options of a CRISPR query, read as from the command line: -crispr <s>[,<b>] (malformed with
+ *        probability 1 / malformed_crispr_inverse_probability), -score cfd or mit and -min-score, and with probability
+ *        1/2 each -pam with a random PAM (see random_crispr_query) and -pam-first, in random order, for count or
+ *        locate; they throw usage_error iff the value of -crispr is malformed or there are bulges with count or with
+ *        mit; otherwise k is s + b and the distance is the edit distance iff b > 0, the guide is extended by the PAM, and
+ *        the model compiled for a random guide on a random strand equals the one compiled from the equivalent rules of
+ *        random_crispr_query (-iupac, no error in the PAM and, with bulges, counters of s substitutions, b insertions
+ *        and b deletions) with the same score (the score is checked against naive_score_t, see verify_alignments)
+ * @param gen random number generator
+ */
+inline void verify_crispr_options(std::mt19937_64& gen)
+{
+    auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+    const uint64_t mismatches = uniform(0, max_query_errors);
+    const uint64_t bulges = uniform(0, max_crispr_option_bulges);
+    const bool mit = gen() % 2 == 0;
+    const bool malformed = gen() % malformed_crispr_inverse_probability == 0;
+    const bool pam_given = gen() % 2 == 0;
+    const bool pam_first = gen() % 2 == 0;
+    std::string pam = crispr_options_t().pam;
+
+    if (pam_given) {
+        pam.assign(uniform(1, max_random_pam_length), pam_run_base);
+        for (char& c : pam) if (gen() % 2 == 0) c = iupac_symbols[uniform(0, iupac_symbols.size() - 1)];
+    }
+
+    apm_query_cli_t apm;
+    apm.locate = gen() % 2 == 0;
+    std::string limits = std::to_string(mismatches);
+    if (bulges > 0 || gen() % 2 == 0) limits += "," + std::to_string(bulges);
+    if (malformed) limits += ',';
+    const std::string name = mit ? "mit" : "cfd";
+    const std::string minimum = std::to_string(double(uniform(1, min_score_steps)) / min_score_steps);
+    // the options with their values (none: empty)
+    std::vector<std::pair<std::string, std::string>> options { {"-crispr", limits}, {"-score", name}, {"-min-score", minimum} };
+    if (pam_given) options.emplace_back("-pam", pam);
+    if (pam_first) options.emplace_back("-pam-first", "");
+    std::shuffle(options.begin(), options.end(), gen);
+    // the command and the options with their values
+    std::vector<std::string> words { apm.locate ? "locate" : "count" };
+    std::string command = words[0];
+
+    for (const auto& [option, value] : options) {
+        words.push_back(option);
+        command += " " + option;
+        if (value.empty()) continue;
+        words.push_back(value);
+        command += " " + value;
+    }
+
+    std::vector<char*> argv;
+    for (std::string& word : words) argv.push_back(word.data());
+
+    auto read = [&] {
+        cli_arguments args(int(argv.size()), argv.data());
+        while (!args.empty()) EXPECT_TRUE(read_apm_query_option(args, args.next(), apm));
+        check_apm_query_options(apm);
+    };
+
+    SCOPED_TRACE(command);
+
+    if (malformed || (bulges > 0 && (mit || !apm.locate))) {
+        EXPECT_THROW(read(), usage_error);
+        return;
+    }
+
+    ASSERT_NO_THROW(read());
+    const distance_metric_t metric = bulges == 0 ? HAMMING_DISTANCE : EDIT_DISTANCE;
+    EXPECT_EQ(apm.max_errors, mismatches + bulges);
+    EXPECT_EQ(apm.metric, metric);
+    EXPECT_EQ(apm.apm_model.score.kind, mit ? APM_SCORE_MIT : APM_SCORE_CFD);
+
+    // the rules of the options (see random_crispr_query)
+    random_model_t rules;
+    rules.iupac = true;
+    rules.rules.push_back({ .kind = model_rule_t::_cost, .ops = APM_SUB | APM_INS | APM_DEL, .value = apm_forbidden,
+        .range = pam_range_of(pam.size(), pam_first) });
+
+    if (bulges > 0) {
+        rules.rules.push_back({ .kind = model_rule_t::_counter, .ops = APM_SUB, .value = mismatches });
+        rules.rules.push_back({ .kind = model_rule_t::_counter, .ops = APM_INS, .value = bulges });
+        rules.rules.push_back({ .kind = model_rule_t::_counter, .ops = APM_DEL, .value = bulges });
+    }
+
+    apm_model_t equivalent = parse_model_options(rules.options());
+    equivalent.score = apm.apm_model.score;
+
+    constexpr std::string_view bases = "ACGT";
+    std::vector<uint8_t> alphabet(num_byte_values, 0);
+    for (uint64_t r = 0; r < bases.size(); r++) alphabet[uint8_t(bases[r])] = uint8_t(r + 1);
+    std::string guide(uniform(1, apm_score_tables::guide_length + 1), 'A');
+    for (char& base : guide) base = bases[uniform(0, bases.size() - 1)];
+    const std::string read_of_guide = pam_first ? pam + guide : guide + pam;
+    EXPECT_EQ(apm.pattern_prefix + guide + apm.pattern_suffix, read_of_guide);
+    const bool reverse = gen() % 2 == 0;
+    const std::string pattern = reverse ? reverse_complement(read_of_guide) : read_of_guide;
+    const uint16_t bound = uint16_t(mismatches + bulges);
+    const std::string what = "guide " + guide + (reverse ? ", reverse strand" : "");
+
+    // compiles a model for the pattern (none: compiling throws std::invalid_argument)
+    auto compiled = [&](const apm_model_t& model) {
+        std::optional<apm_costs_t> costs;
+        try { costs.emplace(model, pattern, "", reverse, bound, metric, alphabet); } catch (const std::invalid_argument&) {}
+        return costs;
+    };
+
+    const std::optional<apm_costs_t> of_options = compiled(apm.apm_model), of_rules = compiled(equivalent);
+    ASSERT_EQ(of_options.has_value(), of_rules.has_value()) << "compiling throws, " << what;
+    if (of_options) expect_equal_compiled_models(*of_options, *of_rules, what);
+}
+
+/**
+ * @brief checks the dynamic program over the costs (see apm_cost_band) of the whole pattern, read in a random
+ *        direction, on up to cost_band_windows_per_query random windows of the text with a valid alignment: its cost
+ *        of a window is at most the reference cost c and, if exact, at least c - apm_costs_t::prune_slack() (without
+ *        counters and without a score, which the cheapest alignment of the dynamic program may violate)
+ * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
+ * @param costs the compiled model
+ * @param T the text
+ * @param reference the reference costs of the windows of T (see reference_model_costs)
+ * @param exact whether the lower bound is checked
+ * @param gen random number generator
+ * @param what the query, for the failure messages
+ */
+template <typename counters_t>
+void verify_cost_band(const apm_costs_t& costs, std::span<const uint8_t> T,
+    const std::vector<std::vector<uint64_t>>& reference, bool exact, std::mt19937_64& gen, const std::string& what)
+{
+    std::vector<std::pair<uint64_t, uint64_t>> windows; // the windows (start, length) with a valid alignment
+
+    for (uint64_t s = 0; s < reference.size(); s++) {
+        for (uint64_t len = 1; len < reference[s].size(); len++) {
+            if (reference[s][len] <= costs.bound()) windows.emplace_back(s, len);
+        }
+    }
+
+    std::shuffle(windows.begin(), windows.end(), gen);
+    windows.resize(std::min<uint64_t>(windows.size(), cost_band_windows_per_query));
+    apm_cost_band<counters_t> band;
+
+    for (auto [s, len] : windows) {
+        const direction_t dir = std::bernoulli_distribution()(gen) ? RIGHT : LEFT;
+        band.init(costs, 0, costs.length(), dir, 0, counters_t {}, counters_t {}, len + 1);
+        for (uint64_t i = 1; i <= len; i++) band.compute_row(i, T[dir == RIGHT ? s + i - 1 : s + len - i]);
+        const uint64_t cost = band.final_cost(len), c = reference[s][len];
+        const std::string where = "the window at " + std::to_string(s) + " of length " + std::to_string(len)
+            + " read to the " + (dir == RIGHT ? "right" : "left") + ", " + what;
+        EXPECT_LE(cost, c) << "apm_cost_band exceeds the cost of " << where;
+        if (exact) { EXPECT_GE(cost + costs.prune_slack(), c) << "apm_cost_band is more than prune_slack below the cost of " << where; }
+    }
+}
+
+/**
+ * @brief checks align_reusing of a model compiled for the edit distance against the reference on a chain of
+ *        alignment_windows_per_query windows: the first is a random substring of a sequence of the text, each further
+ *        one differs from the one before by one inserted symbol of a sequence or one deleted symbol and reuses the
+ *        columns of their common
+ *        prefix; the cost and the length of the cheapest valid alignment against a prefix of a window and against the
+ *        whole window (see apm_window_part_t) are those of the reference, and the CIGAR of the alignment has its cost
+ *        and, with a score, reaches the threshold; on the reverse strand, the reference aligns the read against the
+ *        reverse complement of each prefix, under the rules as given
+ * @param costs the compiled model
+ * @param text the text
+ * @param read the read: P, or on the reverse strand the reverse complement of P
+ * @param reverse_strand whether P is the reverse complement of the read
+ * @param model_costs the naive model of the read (see naive_model)
+ * @param score the naive score of the read (nullptr: the model has no score)
+ * @param gen random number generator
+ * @param what the query, for the failure messages
+ */
+inline void verify_alignments(const apm_costs_t& costs, const apm_text_t& text, std::span<const uint8_t> read,
+    bool reverse_strand, const naive_model_costs& model_costs, const naive_score_t* score, std::mt19937_64& gen,
+    const std::string& what)
+{
+    auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+    const uint64_t bound = model_costs.bound, none = bound + 1;
+    const uint64_t n = text.T.size();
+    // the symbols of the sequences of the text (without their separators)
+    std::vector<uint8_t> symbols;
+    for (uint64_t i = 0; i < n; i++) if (text.in_one_sequence(i, 1)) symbols.push_back(text.T[i]);
+    symbols = distinct_symbols(symbols);
+    const uint64_t first = uniform(0, n - 1);
+    if (!text.in_one_sequence(first, 1)) return;
+
+    /* returns the reference costs of the read against the prefixes of the window M: [0..|M|] the cost of the cheapest
+       valid alignment against M[0, len), or none (also for len = 0) */
+    auto reference_of = [&](const std::vector<uint8_t>& M) {
+        std::vector<uint64_t> result(M.size() + 1, none);
+        const std::vector<uint8_t> target = reverse_strand ? reverse_complement_bytes(M) : M;
+        const apm_text_t window(target, false, 0);
+
+        // the reference costs of the windows of target that start at s (see reference_model_costs)
+        std::vector<std::vector<uint64_t>> windows;
+        if (score == nullptr) windows = reference_model_costs(window, read, model_costs, EDIT_DISTANCE);
+
+        auto costs_from = [&](uint64_t s) {
+            return score != nullptr ? reference_scored_prefixes(read, window.T.subspan(s), model_costs, *score) : windows[s];
+        };
+
+        if (!reverse_strand) {
+            const std::vector<uint64_t> prefixes = costs_from(0);
+            for (uint64_t len = 1; len < std::min(prefixes.size(), result.size()); len++) result[len] = prefixes[len];
+        } else {
+            // M[0, len) is aligned as the window of target of length len that starts at |M| - len
+            for (uint64_t len = 1; len <= M.size(); len++) {
+                const std::vector<uint64_t> prefixes = costs_from(M.size() - len);
+                if (len < prefixes.size()) result[len] = prefixes[len];
+            }
+        }
+
+        return result;
+    };
+
+    // checks that the CIGAR of P against M[0, len) is an alignment with the given cost
+    auto verify_cigar = [&](const std::vector<uint8_t>& M, uint64_t len, uint64_t cost, const cigar_t<uint8_t>& cigar,
+        const std::string& where) {
+        const std::vector<uint8_t> target = reverse_strand ? reverse_complement_bytes(M) : M;
+        const apm_text_t window(target, false, 0);
+        const cigar_t<uint8_t> read_cigar = reverse_strand ? reverse_complement_cigar(cigar) : cigar;
+        EXPECT_EQ(model_cigar_cost(window, read, reverse_strand ? M.size() - len : 0, len, read_cigar, model_costs), cost)
+            << "the CIGAR of " << where;
+        if (score != nullptr) { EXPECT_TRUE(score->reaches(read_cigar)) << "the score of the CIGAR of " << where; }
+    };
+
+    std::vector<uint8_t> M(text.T.begin() + first,
+        text.T.begin() + first + uniform(1, std::min(text.sequence_rest(first), costs.length() + bound)));
+    std::vector<uint8_t> previous;
+
+    for (uint64_t w = 0; w < alignment_windows_per_query; w++) {
+        if (w > 0) {
+            previous = M;
+            const uint64_t pos = uniform(0, M.size());
+
+            if (pos == M.size() || M.size() == 1 || gen() % 2 == 0) {
+                M.insert(M.begin() + pos, symbols[uniform(0, symbols.size() - 1)]);
+            } else {
+                M.erase(M.begin() + pos);
+            }
+        }
+
+        const uint64_t reuse = std::ranges::mismatch(previous, M).in2 - M.begin();
+        const std::vector<uint64_t> reference = reference_of(M);
+        const auto best = std::min_element(reference.begin(), reference.end());
+        const std::string where = "the window " + std::to_string(w) + " of length " + std::to_string(M.size())
+            + " (prefix " + std::to_string(reuse) + " reused), " + what;
+        cigar_t<uint8_t> cigar;
+        const auto prefix = costs.align_reusing(M, &cigar, reuse);
+        EXPECT_EQ(prefix, (std::pair<uint64_t, uint64_t>{ *best, uint64_t(best - reference.begin()) })) << where;
+        if (prefix.first <= bound && prefix.first == *best) verify_cigar(M, prefix.second, prefix.first, cigar, where);
+
+        // the whole window, reusing all of its columns
+        const uint64_t whole_cost = reference.back();
+        const auto whole = costs.align_reusing(M, &cigar, M.size(), APM_WHOLE_WINDOW);
+        EXPECT_EQ(whole, (std::pair<uint64_t, uint64_t>{ whole_cost, whole_cost <= bound ? M.size() : 0 }))
+            << "whole window, " << where;
+        if (whole.first <= bound && whole.first == whole_cost) verify_cigar(M, M.size(), whole.first, cigar, "whole " + where);
+    }
+}
+
+/**
+ * @brief checks the approximate-matching queries of one pattern against the naive references: with the Hamming distance
+ *        count_hamming_dist, count_hamming_dist_histogram, locate, locate<CIGAR> (the occurrences and every CIGAR) and
+ *        locate_strand, with which move-rb writes its alignments, with the edit distance count_edit_dist,
+ *        count_edit_dist_histogram, locate or locate<CIGAR> and locate_strand (see verify_edit_occurrences, or with an
+ *        error model: every occurrence is a valid alignment with the reported cost and lies in one sequence, every
+ *        valid alignment that starts at p has an occurrence with at most its cost that starts at most
+ *        2 * max_errors() + 1 positions away, and no position is reported twice, or, if no error is possible at the
+ *        last symbol of P (see apm_costs_t::exact_last), exactly one occurrence ends at every end of a valid alignment,
+ *        with the smallest cost of these alignments, and no other one is reported, else, if none is possible at its
+ *        first symbol, the same for the starts; on the reverse strand, the cost of an alignment is that of the read
+ *        against the reverse complement of the window, under the rules as given; see also verify_cost_band); the
+ *        queries must throw std::invalid_argument if the pattern is too short for the search scheme (see
+ *        fits_search_scheme; without an error model only for k > 0, the exact search does not use the scheme), if the
+ *        k of the scheme is smaller than the one the error model needs, or if the index has no byte alphabet and the
+ *        query uses the edit distance or a model
  *
  * Let e = max_query_errors, or min(max_query_errors, m / pattern_symbols_per_query_error) on a text with more than
  * max_exhaustive_query_input_size symbols. Without an error model, k is drawn from [0, min(m, e)]. With an error model
  * (see random_error_model), its options are parsed (see verify_parsed_model; with probability 1 /
- * changed_option_inverse_probability, one value is changed instead, and parsing must throw std::invalid_argument iff the
- * value is invalid, see is_valid_model_value), compiled for the pattern on a random strand with a random quality and a
- * random cost bound in [0, e * max_model_cost], or in [0, e] on a text with more than max_exhaustive_query_input_size
- * symbols (compiling must throw std::invalid_argument iff a rule has symbols for operations that do not allow them or
- * there are too many counters), and k is the largest number of errors of the model (with probability 1 /
- * too_few_errors_inverse_probability less). With the Hamming distance and probability 1 / score_inverse_probability, the
- * model is a random score instead (see random_score, naive_score_t). The search scheme is drawn for k (see
- * random_search_scheme, verify_search_scheme_text).
+ * changed_option_inverse_probability, one value is changed instead, and parsing must throw std::invalid_argument iff
+ * the value is invalid, see is_valid_model_value), compiled for the pattern on a random strand with a random quality
+ * and a random cost bound in [0, e * max_model_cost], or in [0, e] on a text with more than
+ * max_exhaustive_query_input_size symbols (compiling must throw std::invalid_argument iff a rule has symbols for
+ * operations that do not allow them or there are too many counters), and k is the largest number of errors of the model
+ * (with probability 1 / too_few_errors_inverse_probability less). With probability 1 / score_inverse_probability,
+ * eligible Hamming and short edit queries use a random score instead (see random_score, naive_score_t), the edit
+ * queries with rules of gap openings in ranges (see random_opening_rules) and with factors of the insertions and the
+ * deletions relative to a guide, which only restrict the alignments, or to P, which set their costs. On a text with planted copies of a guide,
+ * half of the edit queries with an error model are CRISPR-like queries of the guide instead (see random_crispr_query),
+ * whose PAM must be exact (see apm_costs_t::exact_first). The search scheme is drawn for k (see random_search_scheme,
+ * verify_search_scheme_text).
  *
  * @param index the index
  * @param text the text of the index
- * @param P the pattern
+ * @param P the pattern (a CRISPR-like query replaces it)
+ * @param planted_guide the guide whose copies are planted in the text (see planted_guide_text), or empty
  * @param metric the distance metric
  * @param with_model whether the query has a random error model
  * @param gen_query random number generator
  * @param label the parameters of the index, for the failure messages
  */
 template <typename idx_t>
-void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<const uint8_t> P, distance_metric_t metric,
-    bool with_model, std::mt19937_64& gen_query, const std::string& label)
+void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<const uint8_t> P,
+    const std::string& planted_guide, distance_metric_t metric, bool with_model, std::mt19937_64& gen_query,
+    const std::string& label)
 {
     auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen_query); };
+    // whether P is the reverse complement of the read
+    const bool reverse_strand = with_model && gen_query() % 2 == 0;
+    // a CRISPR-like query of the planted guide
+    std::optional<crispr_query_t> crispr;
+    if (with_model && metric == EDIT_DISTANCE && !planted_guide.empty() && gen_query() % 2 == 0)
+        crispr = random_crispr_query(planted_guide, reverse_strand, gen_query);
+    if (crispr) P = byte_span(crispr->pattern);
     const uint64_t m = P.size();
     const std::vector<uint8_t> pattern(P.begin(), P.end());
+    /* the read and the text the reference aligns it against: on the reverse strand, P is the reverse complement of the
+       read, and the reference aligns the read against the reverse complement of the text under the rules as given, so
+       that it does not depend on how apm_costs_t::compile mirrors them; the window of P at pos of length len is the
+       reverse complement of the window of read_text at read_pos(pos, len), and read_cigar turns the CIGAR of P against
+       a window into the CIGAR of the read against the reverse complement of the window */
+    const std::vector<uint8_t> read = reverse_strand ? reverse_complement_bytes(P) : pattern;
+    const std::vector<uint8_t> text_rc = reverse_strand ? reverse_complement_bytes(text.T) : std::vector<uint8_t>();
+    const apm_text_t read_text = reverse_strand ? text.reverse_complemented(text_rc) : text;
+    auto read_pos = [&](uint64_t pos, uint64_t len) { return reverse_strand ? text.T.size() - pos - len : pos; };
+    auto read_cigar = [&](const cigar_t<uint8_t>& cigar) {
+        return reverse_strand ? reverse_complement_cigar(cigar) : cigar;
+    };
     apm_params_t params = random_apm_params(gen_query);
     const bool byte_alphabet = index.forward_index().byte_alphabet;
-    // the error model, its cost bound, the quality of the read and whether P is the reverse complement of the read
+    // the error model, its cost bound and the quality of the read
     apm_model_t parsed;
     uint64_t bound = 0;
     std::string quality;
-    const bool reverse_strand = with_model && gen_query() % 2 == 0;
     std::optional<apm_costs_t> costs;
     naive_model_costs model_costs;
     std::optional<naive_score_t> score;
@@ -713,31 +1081,60 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
     uint64_t k = uniform(0, std::min(m, max_k));
     uint64_t required_k = 0;
 
-    if (with_model && metric == HAMMING_DISTANCE && byte_alphabet && gen_query() % score_inverse_probability == 0) {
+    const bool gapped_score = metric == EDIT_DISTANCE && exhaustive_allowed && 0 < m && m <= apm_score_tables::guide_length
+        && std::ranges::find(P, uint8_t('-')) == P.end();
+
+    if (with_model && !crispr && (metric == HAMMING_DISTANCE || gapped_score) && byte_alphabet
+        && gen_query() % score_inverse_probability == 0) {
         random_model_t model;
         model.iupac = gen_query() % 2 == 0;
-        const std::string searched(P.begin(), P.end());
-        parsed.iupac = model.iupac;
-        parsed.score = random_score(reverse_strand ? reverse_complement(searched) : searched, distinct_symbols(text.T), gen_query);
-        bound = set_apm_min_score(parsed, parsed.score.min_score);
-        model_costs = naive_model(model, P, quality, reverse_strand, bound, metric);
-        score.emplace(parsed.score, P, text.T, reverse_strand);
+        if (gapped_score) model.rules = random_opening_rules(m, gen_query);
+
+        if (gapped_score && gen_query() % score_counters_inverse_probability == 0) {
+            for (const apm_op_t op : { APM_INS, APM_DEL })
+                model.rules.push_back({ .kind = model_rule_t::_counter, .ops = op, .value = uniform(0, max_model_counter) });
+        }
+        // the factors of the insertions and the deletions are relative to a guide or (with probability 1/2) to P
+        const score_gaps_t gaps = !gapped_score ? _gaps_none : gen_query() % 2 == 0 ? _gaps_guide : _gaps_pattern;
+        parsed = parse_model_options(model.options());
+        parsed.score = random_score(std::string(read.begin(), read.end()), distinct_symbols(read_text.T), gen_query, gaps);
+        bound = gaps == _gaps_guide ? uniform(1, std::min(max_gapped_score_bound, m))
+            : set_apm_min_score(parsed, parsed.score.min_score, metric);
+        model_costs = naive_model(model, read, quality, bound, metric);
+        score.emplace(parsed.score, read, read_text.T);
 
         for (uint64_t i = 0; i < m; i++) {
             for (uint64_t c = 0; c < num_byte_values; c++) {
-                if (!model_costs.matches[i][c]) model_costs.sub[i][c] = parsed.score.cost_of(score->factors[i][c]);
+                if (!model_costs.matches[i][c]) model_costs.sub[i][c] = gaps == _gaps_guide ? 1 : parsed.score.cost_of(score->factors[i][c]);
+            }
+        }
+
+        // relative to P, an insertion and a deletion have the costs of their factors, unless a counter forbids them
+        if (gaps == _gaps_pattern) {
+            model_costs.del_of_symbol.assign(m + 1, {});
+
+            for (uint64_t i = 0; i < m; i++) {
+                if (model_costs.ins[i] != apm_forbidden) model_costs.ins[i] = parsed.score.cost_of(score->insertions[i]);
+            }
+
+            for (uint64_t x = 0; x <= m; x++) {
+                for (uint64_t c = 0; c < num_byte_values; c++) {
+                    model_costs.del_of_symbol[x][c] = model_costs.del[x] == apm_forbidden ? apm_forbidden
+                        : parsed.score.cost_of(score->deletions[x][c]);
+                }
             }
         }
     } else if (with_model) {
         // the symbols of the symbol sets of the rules: the symbols of the text and of P, without the syntax of the rules
         std::string symbols;
-        for (uint8_t c : distinct_symbols(text.T)) symbols += char(c);
-        for (uint8_t c : distinct_symbols(P)) if (symbols.find(char(c)) == std::string::npos) symbols += char(c);
+        for (uint8_t c : distinct_symbols(read_text.T)) symbols += char(c);
+        for (uint8_t c : distinct_symbols(read)) if (symbols.find(char(c)) == std::string::npos) symbols += char(c);
         std::erase_if(symbols, [](char c) { return model_syntax_symbols.find(c) != std::string_view::npos; });
-        const random_model_t model = random_error_model(symbols, m, gen_query);
+        const random_model_t model = crispr ? crispr->model : random_error_model(symbols, m, gen_query);
         std::vector<std::pair<std::string, std::string>> options = model.options();
 
-        if (gen_query() % changed_option_inverse_probability == 0) {
+        if (!crispr && gen_query() % changed_option_inverse_probability == 0) {
+            verify_crispr_options(gen_query);
             auto& [option, value] = options[uniform(0, options.size() - 1)];
             value = randomly_changed_value(value, gen_query);
 
@@ -754,7 +1151,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         ASSERT_NO_FATAL_FAILURE(verify_parsed_model(parsed, model, m));
         parsed.cost_dp = apm_cost_dp_t(uniform(0, APM_COST_DP_PRUNE));
         quality = random_quality(m, gen_query);
-        bound = uniform(0, exhaustive_allowed ? max_k * max_model_cost : max_k);
+        bound = crispr ? crispr->bound : uniform(0, exhaustive_allowed ? max_k * max_model_cost : max_k);
 
         if (!byte_alphabet || model.has_disallowed_symbols() || model.has_too_many_counters()) {
             EXPECT_THROW(apm_costs_t(parsed, pattern, quality, reverse_strand, bound, metric,
@@ -762,11 +1159,12 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             return;
         }
 
-        model_costs = naive_model(model, P, quality, reverse_strand, bound, metric);
+        model_costs = naive_model(model, read, quality, bound, metric);
     }
 
     if (with_model) {
         costs.emplace(parsed, pattern, quality, reverse_strand, bound, metric, index.forward_index().map_int());
+        if (crispr) { EXPECT_TRUE(crispr->pam_last ? costs->exact_last() : costs->exact_first()) << "the PAM is not exact, " << label; }
         // the searches of a model with more errors take too long
         if (costs->max_errors() > max_query_errors) return;
         params.costs = &*costs;
@@ -781,14 +1179,20 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         || (metric == EDIT_DISTANCE && !byte_alphabet);
     const std::string what = std::string(metric == HAMMING_DISTANCE ? "Hamming" : "edit") + " distance, m = "
         + std::to_string(m) + ", k = " + std::to_string(k) + ", p = " + std::to_string(scheme.p)
-        + (with_model ? ", bound " + std::to_string(model_costs.bound) : "") + ", " + label;
+        + (with_model ? ", bound " + std::to_string(model_costs.bound) : "")
+        + (reverse_strand ? ", reverse strand" : "") + ", " + label;
+
+    // returns the reference costs of the windows of the text from those of the windows of read_text
+    auto reference_of_windows = [&](const std::vector<std::vector<uint64_t>>& costs) {
+        return reverse_strand ? costs_of_reverse_complements(costs, model_costs.bound + 1) : costs;
+    };
 
     // checks that the CIGAR of each occurrence in one sequence is an alignment with its cost (reports the first that is not)
     auto verify_cigars = [&](const std::vector<aprx_occ_t<CIGAR>>& occ, const std::vector<cigar_t<uint8_t>>& cigars) {
         for (const auto& o : occ) {
             if (!text.in_one_sequence(o.pos(), o.len())) continue; // reported with the occurrences
-            const uint64_t cost = with_model
-                ? model_cigar_cost(text, P, o.pos(), o.len(), cigars[o.cig_idx], model_costs)
+            const uint64_t cost = with_model ? model_cigar_cost(read_text, read, read_pos(o.pos(), o.len()), o.len(),
+                read_cigar(cigars[o.cig_idx]), model_costs)
                 : num_cigar_edits(P.data(), m, text.T.data() + o.pos(), o.len(), cigars[o.cig_idx]);
 
             if (cost != o.err()) {
@@ -796,13 +1200,16 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
                     << cost << ", not " << o.err() << ", " << what;
                 return;
             }
+            if (metric == EDIT_DISTANCE && score) {
+                EXPECT_TRUE(score->reaches(read_cigar(cigars[o.cig_idx]))) << "score of the alignment at " << o.pos() << ", " << what;
+            }
         }
     };
 
     /* returns the occurrences of P as move-rb writes them with -sam, -paf, -bed or -strings (see locate_strand); the
        rules of the error model are those of all patterns or (with probability 1/2, and always if the model has none,
        since the rules of all patterns are then no error model, for which the search scheme was drawn) those of P
-       (-models) */
+       (-rules) */
     auto locate_as_cli = [&] {
         std::vector<aprx_occ_t<>> occ;
 
@@ -811,7 +1218,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             apm.metric = metric;
             apm.max_errors = with_model ? bound : k;
             apm.apm_model = parsed;
-            apm.schemes_by_errors = { scheme };
+            use_search_scheme(apm, scheme);
 
             if (with_model && (parsed.is_default() || gen_query() % 2 == 0)) {
                 apm_model_t& rules = apm.pattern_models["P"];
@@ -843,11 +1250,11 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         if (!with_model) {
             correct = reference_hamming_occurrences(text, P, k);
         } else if (!throws) {
-            const auto reference = reference_model_costs(text, P, model_costs, metric);
+            const auto reference = reference_of_windows(reference_model_costs(read_text, read, model_costs, metric));
 
             for (uint64_t s = 0; s + m <= text.T.size(); s++) {
                 if (m >= reference[s].size() || reference[s][m] > model_costs.bound) continue;
-                if (score && !score->reaches(text.T.subspan(s, m), model_costs)) continue;
+                if (score && !score->reaches(read_text.T.subspan(read_pos(s, m), m), model_costs)) continue;
                 correct.emplace_back(s, m, reference[s][m]);
             }
         }
@@ -937,168 +1344,347 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             return;
         }
 
-        const auto reference = reference_model_costs(text, P, model_costs, metric);
-        const uint64_t max_shift = 2 * costs->max_errors() + 1;
+        std::vector<std::vector<uint64_t>> read_reference;
 
-        for (uint64_t x = 0; x < occ.size(); x++) {
-            const aprx_occ_t<>& o = occ[x];
-            EXPECT_FALSE(x > 0 && occ[x - 1].pos() == o.pos()) << "position " << o.pos() << " is reported twice, " << what;
-            EXPECT_TRUE(o.pos() < text.T.size() && o.len() < reference[o.pos()].size()
-                && reference[o.pos()][o.len()] == o.err())
-                << "the occurrence at " << o.pos() << " of length " << o.len() << " with cost " << o.err() << " is no valid alignment, " << what;
+        if (score) {
+            for (uint64_t s = 0; s < read_text.T.size(); s++) read_reference.push_back(reference_scored_prefixes(read,
+                read_text.T.subspan(s, read_text.sequence_rest(s)), model_costs, *score));
+        } else {
+            read_reference = reference_model_costs(read_text, read, model_costs, metric);
         }
 
-        // the reported occurrences in [s - max_shift, s + max_shift] as a window over occ
-        uint64_t next = 0;
+        const std::vector<std::vector<uint64_t>> reference = reference_of_windows(read_reference);
+        costs->with_counters([&]<typename counters_t>() {
+            verify_cost_band<counters_t>(*costs, text.T, reference, costs->num_counters() == 0 && !score, gen_query, what);
+        });
+        verify_alignments(*costs, text, read, reverse_strand, model_costs, score ? &*score : nullptr, gen_query, what);
+        const uint64_t max_shift = 2 * costs->max_errors() + 1;
+        const uint64_t none = model_costs.bound + 1;
+        // the occurrences are reported by their ends or by their starts (see apm_params_t::costs)
+        const bool by_end = costs->exact_last(), by_start = !by_end && costs->exact_first();
+        // [0..n] best[x] = the smallest cost of a valid alignment that ends (by_end) or else starts at x, or none
+        std::vector<uint64_t> best(text.T.size() + 1, none);
 
         for (uint64_t s = 0; s < text.T.size(); s++) {
-            const uint64_t best = *std::min_element(reference[s].begin(), reference[s].end());
-            if (best > model_costs.bound) continue;
-            while (next < occ.size() && occ[next].pos() + max_shift < s) next++;
-            bool covered = false;
-            for (uint64_t x = next; x < occ.size() && occ[x].pos() <= s + max_shift && !covered; x++) covered = occ[x].err() <= best;
-            EXPECT_TRUE(covered) << "the alignment at " << s << " with cost " << best << " has no occurrence at most "
-                << max_shift << " positions away with at most its cost, " << what;
+            for (uint64_t len = 1; len < reference[s].size(); len++) {
+                uint64_t& cost = best[by_end ? s + len : s];
+                cost = std::min(cost, reference[s][len]);
+            }
         }
+
+        // checks the occurrences of locate or of locate_strand (source: which of the two, for the failure messages)
+        auto verify_model_occurrences = [&](std::vector<aprx_occ_t<>> occ, const std::string& source) {
+            std::sort(occ.begin(), occ.end());
+            // with by_end or by_start: [0..n] reported[x] = the cost of the occurrence that ends or starts at x, or none
+            std::vector<uint64_t> reported(text.T.size() + 1, none);
+
+            for (uint64_t x = 0; x < occ.size(); x++) {
+                const aprx_occ_t<>& o = occ[x];
+                const bool valid = o.pos() < text.T.size() && o.len() < reference[o.pos()].size()
+                    && reference[o.pos()][o.len()] == o.err();
+                EXPECT_TRUE(valid) << "the occurrence at " << o.pos() << " of length " << o.len() << " with cost "
+                    << o.err() << " is no valid alignment, " << source;
+
+                if (!by_end && !by_start) {
+                    EXPECT_FALSE(x > 0 && occ[x - 1].pos() == o.pos()) << "position " << o.pos() << " is reported twice, " << source;
+                } else if (valid) {
+                    const uint64_t at = by_end ? o.pos() + o.len() : o.pos();
+                    EXPECT_EQ(reported[at], none) << (by_end ? "end " : "start ") << at << " is reported twice, " << source;
+                    reported[at] = o.err();
+                }
+            }
+
+            for (uint64_t x = 0; (by_end || by_start) && x <= text.T.size(); x++) {
+                if (reported[x] == best[x]) continue;
+                ADD_FAILURE() << "the cheapest valid alignment that " << (by_end ? "ends" : "starts") << " at " << x
+                    << " has cost " << best[x] << ", the occurrence reported there " << reported[x] << " (" << none << ": none), " << source;
+                break;
+            }
+
+            // the reported occurrences in [s - max_shift, s + max_shift] as a window over occ
+            uint64_t next = 0;
+
+            for (uint64_t s = 0; s < text.T.size(); s++) {
+                const uint64_t cheapest = *std::min_element(reference[s].begin(), reference[s].end());
+                if (cheapest > model_costs.bound) continue;
+                while (next < occ.size() && occ[next].pos() + max_shift < s) next++;
+                bool covered = false;
+                for (uint64_t x = next; x < occ.size() && occ[x].pos() <= s + max_shift && !covered; x++) covered = occ[x].err() <= cheapest;
+                EXPECT_TRUE(covered) << "the alignment at " << s << " with cost " << cheapest << " has no occurrence at most "
+                    << max_shift << " positions away with at most its cost, " << source;
+            }
+        };
+
+        verify_model_occurrences(occ, what);
+        verify_model_occurrences(locate_as_cli(), "locate_strand, " + what);
     }
 }
 
 /**
- * @brief verifies one approximate-matching algorithm with random patterns drawn from the input (see random_pattern)
- * @param test the algorithm to verify (an approximate-matching test)
+ * @brief checks the approximate-matching queries of an index of a byte input with random patterns drawn from the input
+ *        (see random_pattern): the queries of every kind (see query_kind_t and verify_apm_query), with an error model
+ *        and the edit distance only if the index locates all occurrences; the numbers of queries are those of the
+ *        constants of verify_queries
  * @param symbols the symbols the edits of the patterns draw from (see edit_symbols)
  * @param sequence_starts the starting positions of the sequences of the input (empty: the input is one sequence)
+ * @param planted_guide the guide whose copies are planted in the input (see planted_guide_text), or empty
  * @param thorough false <=> the index was loaded from a stream or built from a cache (fewer queries are performed)
  */
 template <typename inp_t, move_r_support support>
-void verify_algorithm(const move_rb<support>& index, const inp_t& input, move_rb_test_t test,
-    const std::vector<sym_of<inp_t>>& symbols, const std::vector<uint64_t>& sequence_starts, const std::string& label, bool thorough)
+void verify_queries(const move_rb<support>& index, const inp_t& input,
+    const std::vector<sym_of<inp_t>>& symbols, const std::vector<uint64_t>& sequence_starts,
+    const std::string& planted_guide, const std::string& label, bool thorough)
 {
-    uint64_t n = input.size();
+    using idx_t = move_rb<support>;
+    const uint64_t n = input.size();
 
-    uint64_t num_queries = thorough
-        ? std::clamp<uint64_t>(std::min(n / input_symbols_per_query, max_reference_symbols / n), min_num_queries, max_num_queries)
-        : num_queries_not_thorough;
+    // returns the number of queries of a kind whose naive reference reads about reference_symbols symbols per query
+    auto num_queries = [&](uint64_t reference_symbols) {
+        return thorough ? std::clamp<uint64_t>(std::min(n / input_symbols_per_query, max_reference_symbols / reference_symbols),
+            min_num_queries, max_num_queries) : num_queries_not_thorough;
+    };
 
-    // [0..num_queries-1] the seed of the random number generator of each query
-    std::vector<uint64_t> seeds(num_queries);
-    for (uint64_t& seed : seeds) seed = gen();
+    if constexpr (sizeof(sym_of<inp_t>) != 1) return;
+    const uint64_t num_model_queries = std::min(num_queries(n), max_model_reference_symbols / (n * max_pattern_length));
+    // [0.._num_query_kinds-1] the number of queries of each kind
+    std::array<uint64_t, _num_query_kinds> count {};
+    count[_hamming_query] = num_queries(n);
+    count[_edit_query] = num_queries(n * max_pattern_length);
+    count[_hamming_model_query] = num_model_queries;
+    count[_edit_model_query] = idx_t::supports_multiple_locate ? num_model_queries : 0;
 
-    #pragma omp parallel for num_threads(max_num_threads), schedule(dynamic,1)
-    for (uint64_t cur_query = 0; cur_query < num_queries; cur_query++) {
-        std::mt19937_64 gen_query(seeds[cur_query]);
+    // the kind of each query, and the seed of its random number generator
+    std::vector<std::pair<query_kind_t, uint64_t>> queries;
 
-        if constexpr (sizeof(sym_of<inp_t>) == 1) {
-            if (is_apm_test(test)) {
+    for (uint64_t kind = 0; kind < _num_query_kinds; kind++) {
+        for (uint64_t q = 0; q < count[kind]; q++) queries.emplace_back(query_kind_t(kind), gen());
+    }
+
+    if constexpr (sizeof(sym_of<inp_t>) == 1) {
+        #pragma omp parallel for num_threads(max_num_threads), schedule(dynamic,1)
+        for (uint64_t cur_query = 0; cur_query < queries.size(); cur_query++) {
+            const auto [kind, seed] = queries[cur_query];
+            std::mt19937_64 gen_query(seed);
+
+            // an exception of a query is reported as a failure instead of leaving the parallel region
+            try {
                 const apm_text_t text(byte_span(input), !sequence_starts.empty(), uint8_t(fasta_separator_symbol));
-                const bool with_model = test == _test_apm_hamming_model || test == _test_apm_edit_model;
+                const bool with_model = kind == _hamming_model_query || kind == _edit_model_query;
                 const bool whole_text_allowed = !with_model
                     && n * std::min(n, n / index.num_bwt_runs()) <= max_whole_text_pattern_steps;
-                inp_t pattern = random_pattern(input, max_pattern_length, whole_text_allowed ? whole_text_inverse_probability
-                    : 0, symbols, sequence_starts, gen_query);
+                inp_t pattern = random_pattern(input, max_pattern_length,
+                    whole_text_allowed ? whole_text_inverse_probability : 0, symbols, sequence_starts, gen_query);
                 // a pattern of a text with sequences does not contain their separator (like a read of a FASTA file)
                 if (!sequence_starts.empty()) std::erase(pattern, sym_of<inp_t>(fasta_separator_symbol));
                 if (pattern.empty()) continue;
-                verify_apm_query(index, text, byte_span(pattern), test == _test_apm_hamming || test == _test_apm_hamming_model
-                    ? HAMMING_DISTANCE : EDIT_DISTANCE, with_model, gen_query, label);
+                const distance_metric_t metric = kind == _hamming_query || kind == _hamming_model_query
+                    ? HAMMING_DISTANCE : EDIT_DISTANCE;
+                verify_apm_query(index, text, byte_span(pattern), planted_guide, metric, with_model, gen_query, label);
+            } catch (const std::exception& e) {
+                ADD_FAILURE() << "a query of kind " << kind << " threw: " << e.what() << ", " << label;
             }
         }
     }
 }
 
-/**
- * @brief verifies the documents of an index and the document queries against a naive search
- * @param map the documents the index was built with
- * @param symbols the symbols the edits of the patterns draw from (see edit_symbols)
- */
+// a match of a pattern reported by report_long_mems: its position in the pattern, its length and its number of
+// occurrences
+struct reported_match_t {
+    uint64_t pos = 0;
+    uint64_t len = 0;
+    uint64_t count = 0;
+};
+
+// [0..|patterns|-1] the matches of each pattern
+using matches_t = std::vector<std::vector<reported_match_t>>;
+
+/* report_long_mems over several patterns, in both directions and with and without kmer_context_table: its MEMs, its
+   matching statistics (see the parameter report_position) and its k-MEMs must equal the naive ones, and with LOCATE, the
+   sampled occurrence of the context of each MEM must be an occurrence of it */
 template <typename inp_t, move_r_support support>
-void verify_documents(const move_rb<support>& index, const inp_t& input, const document_map& map,
-    const std::vector<sym_of<inp_t>>& symbols, const std::string& label) requires(move_rb<support>::supports_multiple_locate)
+void verify_report_long_mems(const move_rb<support>& index, const inp_t& input,
+    const std::vector<sym_of<inp_t>>& symbols, const std::string& label)
 {
-    const uint64_t n = input.size();
-    ASSERT_TRUE(index.has_documents()) << "no documents, " << label;
-    const document_array& docs = index.documents();
-    const document_map& stored = docs.documents();
-    ASSERT_EQ(docs.num_documents(), map.num_documents()) << label;
-    ASSERT_EQ(stored.num_ranges(), map.num_ranges()) << label;
-
-    for (uint64_t k = 0; k < map.num_ranges(); k++) {
-        ASSERT_EQ(stored.range_start(k), map.range_start(k)) << "start of range " << k << ", " << label;
-        ASSERT_EQ(stored.range_document(k), map.range_document(k)) << "document of range " << k << ", " << label;
-    }
-
-    for (uint64_t d = 0; d < map.num_documents(); d++)
-        ASSERT_EQ(stored.name(d), map.name(d)) << "name of document " << d << ", " << label;
-
+    using idx_t = move_rb<support>;
+    uint64_t n = input.size();
+    const uint64_t num_patterns = std::min(max_reference_symbols / (n * max_pattern_length), mems_num_patterns);
     std::mt19937_64 gen_query(gen());
-    document_query query(docs);
+    std::vector<inp_t> patterns(num_patterns);
+    for (inp_t& pattern : patterns) pattern = random_pattern(input, max_pattern_length, 0, symbols, {}, gen_query);
+    const uint64_t min_length = 1 + gen_query() % mems_max_min_length;
 
-    for (uint64_t q = 0; q < num_document_queries; q++) {
-        const inp_t pattern = random_pattern(input, max_pattern_length, 0, symbols, {}, gen_query);
-        const uint64_t m = pattern.size();
+    const uint64_t min_occ = 2 + gen_query() % (max_kmem_min_occ - 1);
+    /* [0..num_patterns-1] the references of each pattern: its MEMs; for each position i, the longest string that ends at
+       i (ms_ref) and the one that starts at i (ms_rev_ref, from right to left) and occurs in the input; its k-MEMs for k
+       = min_occ; the MEMs and the k-MEMs also in decreasing order of their positions */
+    matches_t mems_ref(num_patterns), ms_ref(num_patterns), kmems_ref(num_patterns);
+    matches_t mems_rev_ref(num_patterns), ms_rev_ref(num_patterns), kmems_rev_ref(num_patterns);
 
-        // the number of occurrences of the pattern in each document that contains it
-        std::map<uint64_t, uint64_t> frequency;
+    // returns the number of occurrences of P[i..i + l - 1] in the input (the empty string is a prefix of the n + 1
+    // suffixes of T$)
+    auto count_of = [&](const inp_t& P, uint64_t i, uint64_t l) {
+        if (l == 0) return n + 1;
+        uint64_t count = 0;
+        for (uint64_t p = 0; p + l <= n; p++) count += std::equal(P.begin() + i, P.begin() + i + l, input.begin() + p);
+        return count;
+    };
 
-        for (uint64_t p = 0; p + m <= n; p++) {
-            if (std::equal(pattern.begin(), pattern.end(), input.begin() + p)) frequency[map.document_of(p)]++;
+    /* sets longest[i] and longest_k[i] to the length of the longest string starting at P[i] that occurs at least once
+       and at least min_occ times, and count[i] and count_k[i] to their numbers of occurrences (a MEM or a k-MEM starts at
+       i iff it is not contained in the one starting at i - 1, see reference_mem_starts) */
+    auto longest_occurring = [&](const inp_t& P, std::vector<uint64_t>& longest, std::vector<uint64_t>& count,
+        std::vector<uint64_t>& longest_k, std::vector<uint64_t>& count_k) {
+        const uint64_t m = P.size();
+        longest.assign(m, 0);
+        longest_k.assign(m, 0);
+        count.assign(m, n + 1);
+        count_k.assign(m, n + 1);
+
+        for (uint64_t i = 0; i < m; i++) {
+            // the occurrences of P[i..i + l - 1]
+            std::vector<uint64_t> pos;
+            for (uint64_t p = 0; p < n; p++) if (input[p] == P[i]) pos.push_back(p);
+
+            for (uint64_t l = 1; !pos.empty(); l++) {
+                if (pos.size() >= min_occ) { longest_k[i] = l; count_k[i] = pos.size(); }
+                longest[i] = l;
+                count[i] = pos.size();
+                if (i + l == m) break;
+                std::erase_if(pos, [&](uint64_t p) { return p + l == n || input[p + l] != P[i + l]; });
+            }
+        }
+    };
+
+    for (uint64_t j = 0; j < num_patterns; j++) {
+        const inp_t& P = patterns[j];
+        const uint64_t m = P.size();
+        std::vector<uint64_t> longest, count, longest_k, count_k;
+        longest_occurring(P, longest, count, longest_k, count_k);
+        for (uint64_t i : reference_mem_starts(longest, min_length)) mems_ref[j].push_back({ i, longest[i], count[i] });
+        for (uint64_t i : reference_mem_starts(longest_k, min_length)) kmems_ref[j].push_back({ i, longest_k[i], count_k[i] });
+        for (uint64_t i = m; i-- > 0;) ms_rev_ref[j].push_back({ i, longest[i], count[i] });
+
+        // the longest string that ends at e starts at the smallest s whose longest string reaches e
+        for (uint64_t e = 0, s = 0; e < m; e++) {
+            while (s <= e && s + longest[s] <= e) s++;
+            ms_ref[j].push_back({ s, e + 1 - s, count_of(P, s, e + 1 - s) });
         }
 
-        auto ctx = index.forward_index().query();
-        bool occurs = true;
-        for (uint64_t i = m; occurs && i-- > 0;) occurs = ctx.prepend(pattern[i]);
-        ASSERT_EQ(occurs, !frequency.empty()) << "pattern occurrence, " << label;
-        if (!occurs) continue;
+        mems_rev_ref[j].assign(mems_ref[j].rbegin(), mems_ref[j].rend());
+        kmems_rev_ref[j].assign(kmems_ref[j].rbegin(), kmems_ref[j].rend());
+    }
 
-        // the occurrences of the pattern; locate reports the occurrences not reported yet, so each pass locates with a
-        // copy of the context
-        auto source = [&](auto&& report) {
-            auto pass = ctx;
-            pass.locate([&](uint64_t, uint64_t occ) { report(occ); });
-        };
+    // compares the matches of each pattern with the references; returns false <=> they differ
+    auto compare = [&](const matches_t& matches, const matches_t& ref, const std::string& variant) {
+        for (uint64_t j = 0; j < num_patterns; j++) {
+            EXPECT_EQ(matches[j].size(), ref[j].size()) << "pattern " << j << ", " << variant << ", " << label;
+            if (matches[j].size() != ref[j].size()) return false;
 
-        // the documents that contain the pattern, in increasing order
-        std::vector<uint64_t> expected;
-        for (const auto& [document, freq] : frequency) expected.push_back(document);
-        std::vector<uint64_t> listed;
-        query.list(source, [&](uint64_t document) { listed.push_back(document); });
-        EXPECT_EQ(listed, expected) << "list, " << label;
-        EXPECT_EQ(query.count(source), expected.size()) << "count, " << label;
+            for (uint64_t i = 0; i < ref[j].size(); i++) {
+                EXPECT_EQ(matches[j][i].pos, ref[j][i].pos) << "pattern " << j << ", " << variant << ", " << label;
+                EXPECT_EQ(matches[j][i].len, ref[j][i].len) << "pattern " << j << ", " << variant << ", " << label;
+                EXPECT_EQ(matches[j][i].count, ref[j][i].count) << "pattern " << j << ", " << variant << ", " << label;
 
-        std::map<uint64_t, uint64_t> listed_frequency;
-        query.list_with_frequencies(source, [&](uint64_t document, uint64_t freq) {
-            EXPECT_TRUE(listed_frequency.empty() || listed_frequency.rbegin()->first < document)
-                << "list_with_frequencies: not in increasing order, " << label;
-            listed_frequency[document] = freq;
-        });
-        EXPECT_EQ(listed_frequency, frequency) << "list_with_frequencies, " << label;
+                if (matches[j][i].pos != ref[j][i].pos || matches[j][i].len != ref[j][i].len ||
+                    matches[j][i].count != ref[j][i].count) return false;
+            }
+        }
 
-        // the top k by decreasing frequency, ties by the smaller document
-        std::vector<std::pair<uint64_t, uint64_t>> ranked;
-        for (const auto& [document, freq] : frequency) ranked.emplace_back(freq, document);
-        std::sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) {
-            return x.first != y.first ? x.first > y.first : x.second < y.second; });
-        const uint64_t k = 1 + gen_query() % (frequency.size() + 1);
-        std::vector<std::pair<uint64_t, uint64_t>> top;
-        query.top_k(source, k, [&](uint64_t document, uint64_t freq) { top.emplace_back(freq, document); });
-        ranked.resize(std::min<uint64_t>(k, ranked.size()));
-        EXPECT_EQ(top, ranked) << "top_k, " << label;
+        return true;
+    };
+
+    const uint64_t num_interleaved = 1 + gen_query() % mems_max_num_interleaved;
+
+    for (uint64_t k : { uint64_t { 0 }, 1 + gen_query() % mems_max_kmer_length }) {
+        kmer_context_table<idx_t> kmers(index, k, 1);
+        const std::string variant = "k = " + std::to_string(kmers.k()) + ", min_length = " + std::to_string(min_length)
+            + ", " + std::to_string(num_interleaved) + " in flight";
+        matches_t mems(num_patterns);
+        matches_t ms(num_patterns);
+        std::vector<uint64_t> done(num_patterns, 0);
+
+        report_long_mems<COUNT>(index, patterns, min_length,
+            [&](uint64_t j, uint64_t pos, uint64_t len, auto& ctx) { mems[j].push_back({ pos, len, ctx.num_occ() }); },
+            [&](uint64_t j) { done[j]++; }, num_interleaved, kmers.empty() ? nullptr : &kmers);
+
+        if (!compare(mems, mems_ref, "mems, " + variant)) return;
+        EXPECT_EQ(done, std::vector<uint64_t>(num_patterns, 1)) << variant << ", " << label;
+
+        report_long_mems<COUNT>(index, patterns, 1, [](uint64_t, uint64_t, uint64_t, auto&) {}, [](uint64_t) {},
+            num_interleaved, kmers.empty() ? nullptr : &kmers,
+            [&](uint64_t j, uint64_t i, uint64_t len, uint64_t count, const auto*) {
+                ms[j].push_back({ i + 1 - len, len, count });
+            });
+
+        if (!compare(ms, ms_ref, "matching statistics, " + variant)) return;
+
+        // mirrored: the candidates are starting positions, processed from right to left
+        matches_t mems_rev(num_patterns);
+        matches_t ms_rev(num_patterns);
+
+        report_long_mems<COUNT, RIGHT>(index, patterns, min_length,
+            [&](uint64_t j, uint64_t pos, uint64_t len, auto& ctx) { mems_rev[j].push_back({ pos, len, ctx.num_occ() }); },
+            [](uint64_t) {}, num_interleaved, kmers.empty() ? nullptr : &kmers);
+
+        if (!compare(mems_rev, mems_rev_ref, "mems from right to left, " + variant)) return;
+
+        report_long_mems<COUNT, RIGHT>(index, patterns, 1, [](uint64_t, uint64_t, uint64_t, auto&) {}, [](uint64_t) {},
+            num_interleaved, kmers.empty() ? nullptr : &kmers,
+            [&](uint64_t j, uint64_t i, uint64_t len, uint64_t count, const auto*) { ms_rev[j].push_back({ i, len, count }); });
+
+        if (!compare(ms_rev, ms_rev_ref, "matching statistics from right to left, " + variant)) return;
+
+        // the k-MEMs, in both directions
+        matches_t kmems(num_patterns);
+        matches_t kmems_rev(num_patterns);
+
+        report_long_mems<COUNT>(index, patterns, min_length,
+            [&](uint64_t j, uint64_t pos, uint64_t len, auto& ctx) { kmems[j].push_back({ pos, len, ctx.num_occ() }); },
+            [](uint64_t) {}, num_interleaved, kmers.empty() ? nullptr : &kmers, nullptr, min_occ);
+
+        if (!compare(kmems, kmems_ref, std::to_string(min_occ) + "-mems, " + variant)) return;
+
+        report_long_mems<COUNT, RIGHT>(index, patterns, min_length,
+            [&](uint64_t j, uint64_t pos, uint64_t len, auto& ctx) { kmems_rev[j].push_back({ pos, len, ctx.num_occ() }); },
+            [](uint64_t) {}, num_interleaved, kmers.empty() ? nullptr : &kmers, nullptr, min_occ);
+
+        if (!compare(kmems_rev, kmems_rev_ref, std::to_string(min_occ) + "-mems from right to left, " + variant)) return;
+    }
+
+    if constexpr (idx_t::supports_locate) {
+        matches_t mems(num_patterns);
+
+        report_long_mems<LOCATE>(index, patterns, min_length,
+            [&](uint64_t j, uint64_t pos, uint64_t len, auto& ctx) {
+                mems[j].push_back({ pos, len, ctx.num_occ() });
+                const uint64_t occ = ctx.locate_phase().sampled_occ();
+                EXPECT_LE(occ + len, n) << label;
+                if (occ + len > n) return;
+                EXPECT_TRUE(std::equal(patterns[j].begin() + pos, patterns[j].begin() + pos + len, input.begin() + occ))
+                    << "occurrence " << occ << " of the MEM at " << pos << " of pattern " << j << ", " << label;
+            }, [](uint64_t) {}, num_interleaved);
+
+        compare(mems, mems_ref, "mems with LOCATE");
     }
 }
 
 // ############################# TEST DRIVERS #############################
 
 /**
- * @brief builds one random move_rb index and verifies one part of it (and of the indexes built from the pfp cache and
- *        loaded from a stream); the input, the alphabet size, the construction mode, the input source (file or
- *        memory), the balancing parameter, the number of threads and the context tables are chosen randomly
+ * @brief builds one random move_rb index and checks every operation it supports, also on the indexes built from the
+ *        pfp cache and loaded from a stream; drawn are the input (a byte input split into sequences, with planted
+ *        copies of a guide or as the text of a random FASTA file, an integer input with a large alphabet, see the
+ *        constants above), random documents (see draw_documents) of an index that locates all occurrences, the
+ *        construction mode, the input source (file or memory), the balancing parameter, the number of threads, the
+ *        order of the alphabet, the context tables and the samples of revert; the checks are the construction (see
+ *        verify_construction), extend (see verify_extend), report_long_mems (see verify_report_long_mems), the
+ *        documents and the queries (see verify_queries)
  * @tparam inp_t the container type of the input
- * @param test the part to verify
  * @param min_n the smallest length of the input
  * @param max_n the largest length of the input
  */
 template <typename inp_t, move_r_support support>
-void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_n)
+void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
 {
     using sym_t = sym_of<inp_t>;
     using idx_t = move_rb<support>;
@@ -1107,29 +1693,38 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
     inp_t input;
     // the starting positions of the sequences of a byte input (empty: the input is one sequence)
     std::vector<uint64_t> sequence_starts;
-    const bool with_sequences = byte_input && gen() % sequences_inverse_probability == 0;
+    // the guide whose copies are planted in the input (see planted_guide_text), or empty
+    std::string planted_guide;
+    // in the FASTA mode: the FASTA file the input is the text of (see random_fasta_input) and its scan (see scan_fasta)
+    fasta_input_file fasta;
+    fasta_scan_t fasta_scan;
 
     if constexpr (byte_input) {
-        random_input_alphabet alphabet(gen);
-        if (with_sequences) alphabet.remove(uint8_t(fasta_separator_symbol));
-
-        if ((test == _test_apm_hamming || test == _test_apm_edit) && gen() % long_text_inverse_probability == 0) {
-            min_n = long_text_min_length;
-            max_n = long_text_max_length;
+        if (gen() % fasta_inverse_probability == 0) {
+            fasta = random_fasta_input(min_n, max_n, gen);
+            if (!fasta.path.empty()) input = inp_t(fasta.text.begin(), fasta.text.end());
         }
 
-        input = alphabet.template input<inp_t>(min_n, max_n, gen);
-        if (with_sequences) sequence_starts = split_into_sequences(input, gen);
+        if (fasta.path.empty()) {
+            random_input_alphabet alphabet(gen);
+            const bool with_sequences = gen() % sequences_inverse_probability == 0;
+            if (with_sequences) alphabet.remove(uint8_t(fasta_separator_symbol));
+
+            // the guide is used by the queries with an error model, of which an input of min_n symbols has some
+            if (min_n * max_pattern_length <= max_model_reference_symbols && gen() % planted_guide_inverse_probability == 0) {
+                planted_guide = random_guide(gen);
+                input = planted_guide_text<inp_t>(planted_guide, random_log_uniform_size(min_n, max_n, gen), gen);
+            } else {
+                input = alphabet.template input<inp_t>(min_n, max_n, gen);
+            }
+
+            if (with_sequences) sequence_starts = split_into_sequences(input, gen);
+        }
     } else {
-        uint64_t min_sigma = 1;
-        uint64_t max_sigma = max_n;
-
-        if (test == _test_index_operations && gen() % large_alphabet_inverse_probability == 0) {
-            min_sigma = max_sigma = move_r_params {}.min_sigma_L_prev_min;
-            min_n = max_n = large_alphabet_symbol_occurrences * min_sigma;
-        }
-
-        const integer_alphabet<sym_t> alphabet = random_integer_alphabet<sym_t>(min_sigma, max_sigma, gen);
+        const uint64_t large_sigma = move_r_params {}.min_sigma_L_prev_min;
+        const integer_alphabet<sym_t> alphabet = min_n >= large_alphabet_symbol_occurrences * large_sigma
+            ? random_integer_alphabet<sym_t>(large_sigma, max_n / large_alphabet_symbol_occurrences, gen)
+            : random_integer_alphabet<sym_t>(1, max_n, gen);
         input = random_text<inp_t>(min_n, max_n, alphabet.sigma, alphabet, gen);
     }
 
@@ -1141,10 +1736,7 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
     // the sequences of the index
     fasta_sequence_data sequence_data;
     std::vector<std::string> sequence_names(sequence_starts.size());
-    if (with_sequences) sequence_data.set_sequences(n + 1, sequence_starts, sequence_names, uint8_t(fasta_separator_symbol));
-
-    double context_table_share = context_table_shares[
-        std::uniform_int_distribution<uint64_t>(0, context_table_shares.size() - 1)(gen)];
+    if (!sequence_starts.empty()) sequence_data.set_sequences(n + 1, sequence_starts, sequence_names, uint8_t(fasta_separator_symbol));
 
     move_r_params params {
         .mode = _suffix_array,
@@ -1153,14 +1745,14 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
             + uint64_t(std::min(a_distrib(gen), double(max_balancing_parameter - min_balancing_parameter))),
         .reorder_alphabet = gen() % 2 == 0,
         .revert_start_samples = revert_start_sample_counts[gen() % revert_start_sample_counts.size()],
-        .context_table_share = context_table_share,
+        .context_table_share = context_table_shares[gen() % context_table_shares.size()],
         .context_tables_single_length = gen() % 2 == 0
     };
 
-    // the documents of the input (_test_documents only)
+    // the documents of the input (none: empty), which only an index that locates all occurrences stores
     document_map documents;
 
-    if (test == _test_documents) {
+    if (idx_t::supports_multiple_locate && gen() % documents_inverse_probability == 0) {
         documents = random_documents(n + 1, max_document_ranges, gen);
         params.documents = &documents;
     }
@@ -1171,17 +1763,37 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
     if (!use_pfp) params.mode = gen() % 2 == 0 ? _suffix_array : _suffix_array_space;
     else params.mode = _pfp;
 
-    // half of the byte inputs are written to a file and the index is built from the file (the pfp cache
-    // is written only for an input file, see move_r::pfp_cache_path)
-    std::string input_file;
+    // the index of a FASTA file is built from the file; half of the other byte inputs are written to a file and the
+    // index is built from the file (the pfp cache is written only for an input file, see move_r::pfp_cache_path)
+    std::string input_file = fasta.path;
 
-    if (byte_input && gen() % 2 == 0) {
+    if (byte_input && input_file.empty() && gen() % 2 == 0) {
         input_file = temporary_file_path("move-rb-test-");
         direct_ofstream out(input_file);
         ASSERT_TRUE(out.good()) << "could not write the input to " << input_file;
         out.write(reinterpret_cast<const char*>(input.data()), n * sizeof(sym_t));
         out.close();
-        params.input_file = input_file;
+    }
+
+    params.input_file = input_file;
+
+    /* in the FASTA mode, the prefix-free parsing reads the file once with probability 1/2 and scans it (see
+       fasta_input_t::read_once), else the file is scanned before (see scan_fasta) */
+    if (!fasta.path.empty()) {
+        params.fasta.separator = uint8_t(fasta_separator_symbol);
+        params.fasta.alphabet = fasta.alphabet;
+
+        if (params.mode == _pfp && gen() % 2 == 0 && std::ranges::all_of(fasta.alphabet,
+                [](char c) { return std::bit_cast<uint8_t>(c) >= pfp_rlbwt::min_symbol; })) {
+            params.fasta.read_once = &fasta_scan;
+        } else {
+            fasta_scan = scan_fasta({ fasta.path }, fasta.alphabet, fasta_separator_symbol, true, params.num_threads);
+            params.fasta.text_len = fasta_scan.text_size;
+            params.fasta.byte_freqs = fasta_scan.freq.data();
+            params.fasta.index_samples = fasta_scan.samples.data();
+            params.fasta.num_index_samples = fasta_scan.samples.size();
+            params.fasta.sequences = &fasta_scan.data;
+        }
     }
 
     // empty container with which the symbol type is passed to the constructor if the input is read from a file
@@ -1189,11 +1801,19 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
 
     auto make = [&]() {
         idx_t built(input_file.empty() ? input : symbol_type, params, false);
-        if (with_sequences) built.set_fasta_sequence_data(sequence_data);
+        if (sequence_data.has_sequences()) built.set_fasta_sequence_data(sequence_data);
+        else if (!fasta.path.empty()) built.set_fasta_sequence_data(fasta_scan.data);
         return built;
     };
 
     idx_t index = make();
+
+    // the sequences of a FASTA file (known after the construction that reads it once)
+    if (!fasta.path.empty()) {
+        EXPECT_EQ(fasta_scan.text_size, n) << "the length of the text of the FASTA file";
+        for (uint64_t j = 0; j < fasta_scan.data.num_sequences(); j++) sequence_starts.push_back(fasta_scan.data.sequence_start(j));
+    }
+
     naive_reference ref = build_naive_reference<idx_t>(index, input);
 
     // parameters of the index, appended to the failure messages
@@ -1204,46 +1824,65 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
         + ", a = " + std::to_string(params.a)
         + ", mode " + (params.mode == _pfp ? "pfp"
             : (params.mode == _suffix_array ? "suffix-array" : "suffix-array-space"))
-        + (input_file.empty() ? ", from memory" : ", from a file")
+        + (!fasta.path.empty() ? (params.fasta.read_once != nullptr ? ", from a FASTA file read once" : ", from a FASTA file")
+            : input_file.empty() ? ", from memory" : ", from a file")
         + ", " + std::to_string(params.num_threads) + " threads"
         + (params.reorder_alphabet ? ", reordered" : ", not reordered")
         + ", revert starts " + std::to_string(params.revert_start_samples)
         + ", context share " + std::to_string(params.context_table_share)
         + (params.context_tables_single_length ? ", single length" : ", chained")
-        + (with_sequences ? ", " + std::to_string(sequence_starts.size()) + " sequences" : "")
-        + (test == _test_documents ? ", " + std::to_string(documents.num_documents()) + " documents in "
+        + (sequence_starts.empty() ? "" : ", " + std::to_string(sequence_starts.size()) + " sequences")
+        + (planted_guide.empty() ? "" : ", planted guide " + planted_guide)
+        + (params.documents != nullptr ? ", " + std::to_string(documents.num_documents()) + " documents in "
             + std::to_string(documents.num_ranges()) + " ranges" : "");
 
-    // verifies the part test of an index built from the input (thorough: see verify_extend)
-    auto verify_functionality = [&](const idx_t& idx, bool thorough) {
-        if (test == _test_index_operations) {
-            verify_extend(idx, input, ref, absent, label, thorough);
-        } else if (test == _test_documents) {
-            if constexpr (idx_t::supports_multiple_locate) verify_documents(idx, input, documents, symbols, label);
-        } else {
-            verify_algorithm(idx, input, test, symbols, sequence_starts, label, thorough);
+    /* checks the operations of an index built from the input; not thorough (an index built from the cache or loaded
+       from a stream, see verify_extend): fewer sequences of extensions and fewer queries, and not report_long_mems */
+    auto verify_operations = [&](const idx_t& idx, bool thorough) {
+        verify_extend(idx, input, ref, absent, label, thorough);
+        if (thorough) verify_report_long_mems(idx, input, symbols, label);
+
+        if constexpr (idx_t::supports_multiple_locate) {
+            if (params.documents != nullptr) {
+                verify_documents(idx.forward_index(), idx.documents(), input, ref.text, ref.SA, documents, "", 0, 0, label, gen);
+            }
         }
+
+        verify_queries(idx, input, symbols, sequence_starts, planted_guide, label, thorough);
     };
 
     verify_construction(index, input, ref, label);
-    verify_functionality(index, true);
+    verify_operations(index, true);
 
     // build a second index from the pfp cache (the RLBWT and the SA samples) written by the first
     // construction and verify it against the references
-    if (use_pfp && !input_file.empty()) {
+    if (params.mode == _pfp && !input_file.empty()) {
         EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-runs")) << "the cache was not written";
         EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-runs-rev"))
             << "the reverse cache was not written";
 
+        // the cache stores the length and the sequences of the text of a FASTA file
+        if (!fasta.path.empty()) {
+            params.fasta = fasta_input_t { .text_len = fasta_scan.text_size, .separator = uint8_t(fasta_separator_symbol),
+                .alphabet = fasta.alphabet, .sequences = &fasta_scan.data };
+        }
+
         idx_t from_cache = make();
         verify_construction(from_cache, input, ref, label + ", read back from the cache");
-        verify_functionality(from_cache, false);
+        verify_operations(from_cache, false);
     }
 
-    // verify the index after a serialize/load round-trip
-    idx_t loaded = serialize_and_load(index);
+    // verify the index after a serialize/load round-trip (it is serialized to the same bytes again)
+    std::stringstream stream;
+    index.serialize(stream);
+    const std::string serialized = stream.str();
+    idx_t loaded;
+    loaded.load(stream);
+    std::stringstream reserialized;
+    loaded.serialize(reserialized);
+    EXPECT_TRUE(reserialized.str() == serialized) << "the loaded index is serialized to other bytes, " << label;
     verify_construction(loaded, input, ref, label + ", loaded from a stream");
-    verify_functionality(loaded, false);
+    verify_operations(loaded, false);
 
     // remove the input file, its caches and the temporary files of the prefix-free parsing
     if (!input_file.empty()) remove_temporary_input(input_file);
@@ -1251,59 +1890,48 @@ void build_and_verify_move_rb(move_rb_test_t test, uint64_t min_n, uint64_t max_
 
 /* runs build_and_verify_move_rb in the fuzz iteration i with the container type number
    (i / iterations_per_input_type) mod (number of types) of the input: std::string, std::vector<uint8_t>,
-   std::vector<int8_t> (byte alphabets), std::vector<uint32_t>, std::vector<int32_t> (integer alphabets); the
-   approximate-matching tests use the three byte types only */
+   std::vector<int8_t> (byte alphabets), std::vector<uint32_t>, std::vector<int32_t> (integer alphabets) */
 template <move_r_support supp>
-void cycle_input_types(uint64_t i, move_rb_test_t test,
-    uint64_t min_n = min_input_size, uint64_t max_n = max_input_size)
+void cycle_input_types(uint64_t i, uint64_t min_n = min_input_size, uint64_t max_n = max_input_size)
 {
-    // the number of input types, and of input types with a byte alphabet
+    // the number of input types
     constexpr uint64_t num_input_types = 5;
-    constexpr uint64_t num_byte_input_types = 3;
 
-    switch ((i / iterations_per_input_type) % (is_apm_test(test) ? num_byte_input_types : num_input_types)) {
-        case 0: build_and_verify_move_rb<std::string, supp>(test, min_n, max_n); break;
-        case 1: build_and_verify_move_rb<std::vector<uint8_t>, supp>(test, min_n, max_n); break;
-        case 2: build_and_verify_move_rb<std::vector<int8_t>, supp>(test, min_n, max_n); break;
-        case 3: build_and_verify_move_rb<std::vector<uint32_t>, supp>(test, min_n, max_n); break;
-        case 4: build_and_verify_move_rb<std::vector<int32_t>, supp>(test, min_n, max_n); break;
+    switch ((i / iterations_per_input_type) % num_input_types) {
+        case 0: build_and_verify_move_rb<std::string, supp>(min_n, max_n); break;
+        case 1: build_and_verify_move_rb<std::vector<uint8_t>, supp>(min_n, max_n); break;
+        case 2: build_and_verify_move_rb<std::vector<int8_t>, supp>(min_n, max_n); break;
+        case 3: build_and_verify_move_rb<std::vector<uint32_t>, supp>(min_n, max_n); break;
+        case 4: build_and_verify_move_rb<std::vector<int32_t>, supp>(min_n, max_n); break;
     }
 }
 
 /* the instantiations of cycle_input_types, declared (prefix extern) or defined (empty prefix);
    tests/test-move-rb-instantiations.cpp is compiled once per support */
 #define TEST_MOVE_RB_CYCLE_INPUT_TYPES(prefix, supp) \
-    prefix template void cycle_input_types<supp>(uint64_t, move_rb_test_t, uint64_t, uint64_t);
+    prefix template void cycle_input_types<supp>(uint64_t, uint64_t, uint64_t);
 TEST_MOVE_RB_CYCLE_INPUT_TYPES(extern, _locate_move)
 TEST_MOVE_RB_CYCLE_INPUT_TYPES(extern, _locate_rlzsa)
 TEST_MOVE_RB_CYCLE_INPUT_TYPES(extern, _count)
 TEST_MOVE_RB_CYCLE_INPUT_TYPES(extern, _locate_one)
 
-// the supports of the indexes of a test (see cycle_profiles): the four supports, or the two that locate all occurrences
-enum support_set_t { _all_supports, _multiple_locate_supports };
+// the number of supports (see cycle_profiles)
+inline constexpr uint64_t num_supports = 4;
 
 /**
- * @brief runs cycle_input_types in the fuzz iteration i with one of the supports of a set, which changes every
+ * @brief runs cycle_input_types in the fuzz iteration i with one of the four supports, which changes every
  *        iterations_per_support iterations
  * @param i the iteration
- * @param test the part to verify
- * @param supports the supports
  * @param min_n the smallest length of the input
  * @param max_n the largest length of the input
  */
-inline void cycle_profiles(uint64_t i, move_rb_test_t test, support_set_t supports, uint64_t min_n = min_input_size,
-    uint64_t max_n = max_input_size)
+inline void cycle_profiles(uint64_t i, uint64_t min_n = min_input_size, uint64_t max_n = max_input_size)
 {
-    // the number of supports of the switch below, of which the first num_multiple_locate_supports locate all occurrences
-    constexpr uint64_t num_supports = 4;
-    constexpr uint64_t num_multiple_locate_supports = 2;
-    const uint64_t num = supports == _all_supports ? num_supports : num_multiple_locate_supports;
-
-    switch ((i / iterations_per_support) % num) {
-        case 0: cycle_input_types<_locate_move>(i, test, min_n, max_n); break;
-        case 1: cycle_input_types<_locate_rlzsa>(i, test, min_n, max_n); break;
-        case 2: cycle_input_types<_count>(i, test, min_n, max_n); break;
-        case 3: cycle_input_types<_locate_one>(i, test, min_n, max_n); break;
+    switch ((i / iterations_per_support) % num_supports) {
+        case 0: cycle_input_types<_locate_move>(i, min_n, max_n); break;
+        case 1: cycle_input_types<_locate_rlzsa>(i, min_n, max_n); break;
+        case 2: cycle_input_types<_count>(i, min_n, max_n); break;
+        case 3: cycle_input_types<_locate_one>(i, min_n, max_n); break;
     }
 }
 

@@ -32,9 +32,12 @@
 #ifndef MOVE_R_MOVE_RB_APM_MODEL_SCORE_TABLES_HPP
 #define MOVE_R_MOVE_RB_APM_MODEL_SCORE_TABLES_HPP
 
+#include <cstdint>
 #include <string_view>
 
 namespace apm_score_tables {
+
+inline constexpr uint64_t guide_length = 20;
 
 /* the factors of the CFD score of Doench et al. for the 20 positions of the protospacer, one line
    "<position> <symbol of P> <text symbol> <factor>" per substitution, as -score reads them from a file (the published
@@ -280,6 +283,49 @@ inline constexpr std::string_view cfd =
     "19\tT\tA\t0.5625\n"
     "19\tT\tC\t0.090909091\n"
     "19\tT\tG\t0.176470588\n";
+
+/* Percent-Active from the Insertion and Deletion sheets of Doench et al., Supplementary Table 19
+   (https://doi.org/10.1038/nbt.3437), with the first guide position unmeasured in both sheets;
+   a dash denotes a gap, and text symbols are in the orientation of the guide */
+inline constexpr std::string_view cfd_bulges =
+    "1\tA\t-\t0.969230769\n1\tC\t-\t0.96875\n1\tG\t-\t0.921875\n1\tT\t-\t0.953125\n"
+    "1\t-\tA\t0.727272727\n1\t-\tC\t0.96\n1\t-\tG\t0.714285714\n1\t-\tT\t0.692307692\n"
+    "2\tA\t-\t0.888888889\n2\tC\t-\t0.933333333\n2\tG\t-\t0.822580645\n2\tT\t-\t0.921875\n"
+    "2\t-\tA\t0.6\n2\t-\tC\t0.666666667\n2\t-\tG\t0.461538462\n2\t-\tT\t0.4375\n"
+    "3\tA\t-\t0.580645161\n3\tC\t-\t0.682539683\n3\tG\t-\t0.523076923\n3\tT\t-\t0.65625\n"
+    "3\t-\tA\t0.1\n3\t-\tC\t0.375\n3\t-\tG\t0.176470588\n3\t-\tT\t0.15\n"
+    "4\tA\t-\t0.328125\n4\tC\t-\t0.365079365\n4\tG\t-\t0.296875\n4\tT\t-\t0.215384615\n"
+    "4\t-\tA\t0\n4\t-\tC\t0.24\n4\t-\tG\t0.071428571\n4\t-\tT\t0.133333333\n"
+    "5\tA\t-\t0.276923077\n5\tC\t-\t0.4375\n5\tG\t-\t0.390625\n5\tT\t-\t0.446153846\n"
+    "5\t-\tA\t0.083333333\n5\t-\tC\t0.142857143\n5\t-\tG\t0\n5\t-\tT\t0.066666667\n"
+    "6\tA\t-\t0.430769231\n6\tC\t-\t0.569230769\n6\tG\t-\t0.492063492\n6\tT\t-\t0.553846154\n"
+    "6\t-\tA\t0\n6\t-\tC\t0.058823529\n6\t-\tG\t0\n6\t-\tT\t0\n"
+    "7\tA\t-\t0.234375\n7\tC\t-\t0.123076923\n7\tG\t-\t0.301587302\n7\tT\t-\t0.296875\n"
+    "7\t-\tA\t0.0625\n7\t-\tC\t0.133333333\n7\t-\tG\t0\n7\t-\tT\t0\n"
+    "8\tA\t-\t0.276923077\n8\tC\t-\t0.415384615\n8\tG\t-\t0.328125\n8\tT\t-\t0.609375\n"
+    "8\t-\tA\t0.1875\n8\t-\tC\t0.238095238\n8\t-\tG\t0\n8\t-\tT\t0.142857143\n"
+    "9\tA\t-\t0.569230769\n9\tC\t-\t0.615384615\n9\tG\t-\t0.587301587\n9\tT\t-\t0.650793651\n"
+    "9\t-\tA\t0.25\n9\t-\tC\t0.333333333\n9\t-\tG\t0.133333333\n9\t-\tT\t0.4\n"
+    "10\tA\t-\t0.276923077\n10\tC\t-\t0.169230769\n10\tG\t-\t0.25\n10\tT\t-\t0.323076923\n"
+    "10\t-\tA\t0.076923077\n10\t-\tC\t0.1\n10\t-\tG\t0.133333333\n10\t-\tT\t0.3125\n"
+    "11\tA\t-\t0.061538462\n11\tC\t-\t0.046875\n11\tG\t-\t0.125\n11\tT\t-\t0.030769231\n"
+    "11\t-\tA\t0.076923077\n11\t-\tC\t0.055555556\n11\t-\tG\t0\n11\t-\tT\t0.071428571\n"
+    "12\tA\t-\t0.03125\n12\tC\t-\t0\n12\tG\t-\t0.046875\n12\tT\t-\t0\n"
+    "12\t-\tA\t0\n12\t-\tC\t0.043478261\n12\t-\tG\t0\n12\t-\tT\t0.076923077\n"
+    "13\tA\t-\t0.046153846\n13\tC\t-\t0.046153846\n13\tG\t-\t0.063492063\n13\tT\t-\t0.061538462\n"
+    "13\t-\tA\t0\n13\t-\tC\t0\n13\t-\tG\t0\n13\t-\tT\t0.047619048\n"
+    "14\tA\t-\t0.03125\n14\tC\t-\t0\n14\tG\t-\t0\n14\tT\t-\t0\n"
+    "14\t-\tA\t0\n14\t-\tC\t0\n14\t-\tG\t0\n14\t-\tT\t0.052631579\n"
+    "15\tA\t-\t0.015384615\n15\tC\t-\t0\n15\tG\t-\t0\n15\tT\t-\t0\n"
+    "15\t-\tA\t0\n15\t-\tC\t0\n15\t-\tG\t0\n15\t-\tT\t0\n"
+    "16\tA\t-\t0\n16\tC\t-\t0\n16\tG\t-\t0\n16\tT\t-\t0\n"
+    "16\t-\tA\t0\n16\t-\tC\t0\n16\t-\tG\t0.058823529\n16\t-\tT\t0\n"
+    "17\tA\t-\t0\n17\tC\t-\t0\n17\tG\t-\t0\n17\tT\t-\t0\n"
+    "17\t-\tA\t0\n17\t-\tC\t0.2\n17\t-\tG\t0.142857143\n17\t-\tT\t0.153846154\n"
+    "18\tA\t-\t0\n18\tC\t-\t0\n18\tG\t-\t0.063492063\n18\tT\t-\t0\n"
+    "18\t-\tA\t0.307692308\n18\t-\tC\t0.4375\n18\t-\tG\t0.035714286\n18\t-\tT\t0.142857143\n"
+    "19\tA\t-\t0.061538462\n19\tC\t-\t0.03125\n19\tG\t-\t0.09375\n19\tT\t-\t0\n"
+    "19\t-\tA\t0.6\n19\t-\tC\t0.529411765\n19\t-\tG\t0.045454545\n19\t-\tT\t0.6\n";
 
 /* the weights of the MIT score of Hsu et al. for the 20 positions of the protospacer: a substitution at position i
    multiplies the score by 1 - mit[i] */

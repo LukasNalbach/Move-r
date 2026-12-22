@@ -42,6 +42,12 @@ inline constexpr const char* move_r_extract_sa_description = "writes the suffix 
 inline constexpr const char* move_r_extract_bwt_description = "writes the BWT of the text";
 inline constexpr const char* move_r_extract_rlbwt_description
     = "writes the BWT runs of the text and the values the index stores for them";
+inline constexpr const char* move_r_mems_description
+    = "computes the maximal exact matches (MEMs) of patterns with the text";
+inline constexpr const char* move_r_match_stats_description = "computes the matching statistics of patterns";
+inline constexpr const char* move_r_docs_description = "finds the documents that contain each pattern";
+inline constexpr const char* move_r_multi_mums_description
+    = "finds the multi-MUMs of the documents of a text (the maximal strings that occur exactly once in each)";
 inline constexpr const char* move_r_info_description
     = "prints the support type, the parameters, the sizes of the data structures and the modes of an index";
 
@@ -52,6 +58,10 @@ int move_r_revert(int argc, char** argv);
 int move_r_extract_sa(int argc, char** argv);
 int move_r_extract_bwt(int argc, char** argv);
 int move_r_extract_rlbwt(int argc, char** argv);
+int move_r_mems(int argc, char** argv);
+int move_r_match_stats(int argc, char** argv);
+int move_r_docs(int argc, char** argv);
+int move_r_multi_mums(int argc, char** argv);
 int move_r_info(int argc, char** argv);
 
 #endif // MOVE_R_CLI_MOVE_R_MODES_HPP

@@ -34,8 +34,8 @@
 #include <string>
 
 #include <cli/build_cli.hpp>
+#include <move_r/documents/documents_cli.hpp>
 #include <misc/cli_help.hpp>
-#include <move_rb/documents/documents_cli.hpp>
 #include <cli/move_r_cli.hpp>
 #include <cli/move_rb_cli.hpp>
 #include <move_rb/move_rb.hpp>
@@ -47,12 +47,11 @@ namespace {
 // the options of move-rb build
 struct move_rb_build_cli_t : build_cli_t {
     move_r_support support = _locate_move; // -s
-    // -context-table: the maximum size of the context tables as a fraction of the index file size
+    // -context-tables: the maximum size of the context tables as a fraction of the index file size
     double context_table_share = move_r_params().context_table_share;
-    // -context-table-one-length (see move_r_params::context_tables_single_length)
+    // -context-tables-one-length (see move_r_params::context_tables_single_length)
     bool context_tables_single_length = false;
-    // -docs: the documents of the input (see document_map_of_cli); empty <=> no documents are stored
-    std::string documents_source;
+    bool documents_per_file = false; // -docs-per-file: every input file is one document (else every record)
 } cli;
 
 /**
@@ -69,29 +68,24 @@ void print_help(std::ostream& out)
     h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated");
     h.group("input");
     print_fasta_options(h, "FASTA mode: strip the header lines, replace each run of symbols outside the alphabet of "
-        "-A with one separator symbol, which cannot be matched, and store the names and boundaries of the sequences "
+        "-alphabet with one separator symbol, which cannot be matched, and store the names and boundaries of the sequences "
         "(for SAM and PAF output)");
     h.option("-keep-order", "", "map the symbols in their order in the input (default: by decreasing frequency); "
         "then the extract modes write the suffix arrays and BWTs in the lexicographic order of the input");
     h.group("what is stored");
-    h.option("-s <support>", "count | locate-one | locate-move | locate-rlzsa (default: locate-move)",
+    h.option("-s <support>", "count | locate-move | locate-rlzsa (default: locate-move)",
         "count: counting\n"
-        "locate-one: one occurrence of a pattern\n"
         "locate-move: all occurrences, with the suffix array in move data structures\n"
         "locate-rlzsa: all occurrences, with the suffix array compressed with relative Lempel-Ziv");
-    h.option("-context-table <share>", "number >= 0 (default: " + help_value(move_r_params().context_table_share) + ")",
+    print_documents_per_file_option(h, "the documents are stored with the index for move-rb docs, move-rb mems -docs "
+        "and -docs-counts and move-rb locate -docs (only with locate-move and locate-rlzsa)");
+    h.option("-context-tables <share>", "number >= 0 (default: " + help_value(move_r_params().context_table_share) + ")",
         "the maximum size of the table of the suffix-array intervals of short patterns, as a fraction of the index "
         "file size; 0: no table");
-    h.option("-context-table-one-length", "", "store the table for one pattern length only");
-    h.option("-docs <docs>", "records | files | <file>",
-        "in the FASTA mode, with -s locate-move or locate-rlzsa: also store the documents of the text "
-        "(see move-rb docs)\n"
-        "records: every FASTA record is a document\n"
-        "files: every input file is a document\n"
-        "<file>: the document of each record, one line \"<record name> <document name>\" per record");
+    h.option("-context-tables-one-length", "", "store the table for one pattern length only");
     h.group("output");
     h.option("-o <base_name>", "a path (default: <input_file>)", "the index is written to "
-        "<base_name>.move-rb-<support>, with <support> = count, locate-one, locate (for -s locate-move) or rlzsa");
+        "<base_name>.move-rb-<support>, with <support> = count, locate (for -s locate-move) or rlzsa");
     h.group("execution");
     print_execution_options(h, "the BWTs are built with the prefix-free parsing (pfp-rlbwt) and stored in "
         "<input_file>.bwt-runs and <input_file>.bwt-runs-rev, which are reused by later builds without being "
@@ -111,27 +105,28 @@ void read_option(cli_arguments& args, const std::string& option)
     if (read_build_option(args, option, cli, true)) return;
 
     if (option == "-s") {
-        if (!parse_move_r_support(args.value(option), cli.support))
-            throw usage_error("-s expects count, locate-one, locate-move or locate-rlzsa");
-    } else if (option == "-context-table") {
+        // only move-r stores the LCP minima (the supports ending in -lcp)
+        if (!parse_move_r_support(args.value(option), cli.support) || move_r_support_info_of(cli.support).lcp_minima)
+            throw usage_error("-s expects count, locate-move or locate-rlzsa");
+    } else if (option == "-context-tables") {
         cli.context_table_share = read_nonnegative_number(args, option);
-    } else if (option == "-context-table-one-length") {
+    } else if (option == "-context-tables-one-length") {
         cli.context_tables_single_length = true;
-    } else if (option == "-docs") {
-        cli.documents_source = args.value(option);
+    } else if (option == "-docs-per-file") {
+        cli.documents_per_file = true;
     } else {
         throw unknown_option(option);
     }
 }
 
-// checks that -docs is given only in the FASTA mode and with a support that locates all occurrences
+// checks that -docs-per-file is given only in the FASTA mode and with a support that locates all occurrences
 void check_document_options()
 {
-    if (cli.documents_source.empty()) return;
-    if (!cli.fasta_mode) throw usage_error("-docs needs the FASTA mode (-fasta)");
+    if (!cli.documents_per_file) return;
+    if (!cli.fasta_mode) throw usage_error("-docs-per-file needs the FASTA mode (-fasta)");
     if (cli.support != _locate_move && cli.support != _locate_rlzsa)
-        throw usage_error("-docs needs -s locate-move or locate-rlzsa (the documents of a pattern are computed from its "
-            "located occurrences)");
+        throw usage_error("-docs-per-file needs -s locate-move or locate-rlzsa (the documents of a pattern are "
+            "computed from its located occurrences)");
 }
 
 /**
@@ -142,11 +137,14 @@ template <move_r_support support>
 void build()
 {
     fasta_cli_t fasta(cli);
-    // the documents (-docs) are read from the sequences before the construction
-    fasta.scan(cli.documents_source.empty());
-    document_map documents; // the documents of the input (-docs)
-    if (!cli.documents_source.empty())
-        documents = read_documents_option(cli.documents_source, fasta.data, cli.path_input_files);
+    // the documents (-docs-per-file) are read from the sequences before the construction
+    fasta.scan(!cli.documents_per_file);
+    document_map documents; // the documents of the input (-docs-per-file)
+
+    if (cli.documents_per_file) {
+        documents = input_document_map(cli.documents_per_file, fasta.data, cli.path_input_files,
+            fasta.file_num_sequences);
+    }
 
     move_rb<support> index = build_with_fallback(cli.mode, cli.construction_mode_given, fasta.input_length(),
         [&](move_r_construction_mode construction_mode) {
@@ -167,7 +165,7 @@ void build()
             .fasta = fasta.fasta_input(fasta_direct, construction_mode),
             .context_table_share = cli.context_table_share,
             .context_tables_single_length = cli.context_tables_single_length,
-            .documents = cli.documents_source.empty() ? nullptr : &documents
+            .documents = cli.documents_per_file ? &documents : nullptr
         });
     });
 

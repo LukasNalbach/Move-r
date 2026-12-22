@@ -57,7 +57,7 @@ inline constexpr uint64_t max_symbol_draws = 8;
 // between two checks of the time limit
 inline constexpr uint64_t bwt_warmup_queries = 4096;
 inline constexpr uint64_t sa_warmup_queries = 64;
-inline constexpr uint64_t sa_budget_check_period = 64;
+inline constexpr uint64_t access_check_period = 64;
 
 struct config_t {
     // number of patterns per pattern length; each operation is run once per pattern
@@ -403,15 +403,16 @@ grid_t benchmark(const index_t& index, const std::vector<uint64_t>& lengths, con
 }
 
 /**
- * @brief measures BWT(i) and (if supported) SA(i) at uniformly random positions i
+ * @brief measures BWT(i) and (if supported) SA(i) at uniformly random positions i; each operation is repeated over the
+ *        positions until min_time_ns has passed
  * @param index the index
  * @param config seed
  * @param queries number of positions
- * @param sa_budget_ns time in ns after which the SA(i) queries are stopped
+ * @param min_time_ns the minimum time in ns of the measurement of each operation
  * @return the results
  */
 template <typename index_t>
-access_grid_t benchmark_access(const index_t& index, const config_t& config, uint64_t queries, uint64_t sa_budget_ns)
+access_grid_t benchmark_access(const index_t& index, const config_t& config, uint64_t queries, uint64_t min_time_ns)
 {
     access_grid_t grid;
     grid.has_sa = index_t::has_SA_access;
@@ -421,30 +422,31 @@ access_grid_t benchmark_access(const index_t& index, const config_t& config, uin
     std::vector<uint64_t> positions(queries);
     for (uint64_t& pos : positions) pos = pos_distrib(generator);
 
+    // runs query(i) at the positions, cyclically, until min_time_ns has passed (checked every access_check_period
+    // queries)
+    auto measure = [&](access_cell_t& cell, auto&& query) {
+        const auto begin = now();
+
+        for (uint64_t k = 0;; k++) {
+            cell.checksum += query(positions[k % queries]);
+            cell.queries++;
+            if (cell.queries % access_check_period == 0 && time_diff_ns(begin, now()) >= min_time_ns) break;
+        }
+
+        cell.time_ns = time_diff_ns(begin, now());
+    };
+
     // warm-up queries (not measured)
     for (uint64_t i = 0; i < std::min<uint64_t>(bwt_warmup_queries, queries); i++)
         grid.bwt.checksum += index.BWT(positions[i]);
 
-    auto begin = now();
-    for (uint64_t pos : positions) grid.bwt.checksum += index.BWT(pos);
-    grid.bwt.time_ns = time_diff_ns(begin, now());
-    grid.bwt.queries = queries;
+    measure(grid.bwt, [&](uint64_t pos) { return uint64_t(index.BWT(pos)); });
 
     if constexpr (index_t::has_SA_access) {
         for (uint64_t i = 0; i < std::min<uint64_t>(sa_warmup_queries, queries); i++)
             grid.sa.checksum += index.SA(positions[i]);
 
-        begin = now();
-
-        for (uint64_t pos : positions) {
-            grid.sa.checksum += index.SA(pos);
-            grid.sa.queries++;
-            // check the time limit sa_budget_ns every sa_budget_check_period queries
-            if (grid.sa.queries % sa_budget_check_period == 0 &&
-                time_diff_ns(begin, now()) >= sa_budget_ns) break;
-        }
-
-        grid.sa.time_ns = time_diff_ns(begin, now());
+        measure(grid.sa, [&](uint64_t pos) { return index.SA(pos); });
     }
 
     return grid;

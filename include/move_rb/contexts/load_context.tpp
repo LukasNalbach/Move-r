@@ -37,6 +37,26 @@
 #include <move_rb/move_rb.hpp>
 
 template <move_r_support support>
+auto move_rb<support>::count_context(uint64_t len, uint64_t b, uint64_t e, uint64_t b_R, uint64_t b_, uint64_t e_,
+    uint64_t b_R_, uint64_t e_R_) const -> search_context_t<COUNT>
+{
+    search_context_t<COUNT> ctx(*this);
+    ctx.b = b;
+    ctx.e = e;
+    ctx.b_R = b_R;
+    ctx.e_R = b_R + (e - b);
+    ctx.b_ = b_;
+    ctx.e_ = e_;
+    ctx.b_R_ = b_R_;
+    ctx.e_R_ = e_R_;
+    ctx.m = len;
+    ctx.ctx_entry = no_ctx_entry;
+    ctx.ctx_entry_R = no_ctx_entry;
+    ctx.valid_interval_dirs = BOTH_DIRS;
+    return ctx;
+}
+
+template <move_r_support support>
 template <query_support_t query_support>
 void move_rb<support>::load_context(
     search_context_t<query_support>& ctx, uint64_t len, uint32_t idx, uint32_t idx_R) const

@@ -31,6 +31,7 @@
 
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <misc/cli_help.hpp>
 #include <misc/files.hpp>
@@ -66,10 +67,27 @@ void print_info(const move_r<support>& index, uint64_t index_bytes)
 {
     using index_t = move_r<support>;
     std::string modes = "count";
-    if constexpr (index_t::supports_locate) modes += index_t::supports_multiple_locate ? ", locate" : ", locate (one occurrence)";
+    if constexpr (index_t::supports_multiple_locate) modes += ", locate";
     modes += ", revert";
     if constexpr (index_t::supports_multiple_locate) modes += ", extract-sa";
     modes += ", extract-bwt, extract-rlbwt";
+
+    constexpr bool all = index_t::supports_multiple_locate;
+    // true <=> the index has documents: stored ones, or the records of its FASTA input
+    const bool documents = index.has_documents() || index.seq_data().has_sequences();
+
+    if constexpr (index_t::has_lcp_minima) {
+        // the options of mems the index cannot answer (the documents of a match are those of its occurrences)
+        std::vector<std::string> missing;
+        if (!all) missing.push_back("-locate");
+        if (!all || !documents) missing.insert(missing.end(), { "-docs", "-docs-counts" });
+        std::string without;
+        for (const std::string& option : missing) without += (without.empty() ? "" : ", ") + option;
+        modes += ", mems" + (without.empty() ? std::string() : " (without " + without + ")");
+        modes += ", match-stats";
+    }
+
+    if (all && documents) modes += ", docs";
 
     index_facts facts;
     facts.add("support: " + move_r_support_option_name(support));

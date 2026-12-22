@@ -232,6 +232,11 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
     std::vector<cigar_t<uint8_t>> cigars;
     if (P.empty()) return cigars;
     const bool uniform = costs.uniform_cost() != 0 && costs.max_errors() > 0 && scheme.k == costs.max_errors();
+    // the occurrences are reported by their ends if no error is possible at the last symbol of P, else by their starts
+    // if none is possible at its first symbol (in both cases, uniform is false)
+    const bool by_end = costs.exact_last(), by_start = !by_end && costs.exact_first();
+    // the part of the string of a context that P is aligned against
+    const apm_window_part_t part = by_end ? APM_WHOLE_WINDOW : APM_WINDOW_PREFIX;
     std::vector<node_t> nodes;
 
     if (uniform) {
@@ -243,10 +248,11 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
         });
     }
 
-    /* the cheapest valid alignment of P against a prefix of the text string of each context: [0..nodes.size()-1]
-       aligned[x] is the cost and the length of the alignment for the string of nodes[x]; the strings are decoded one
-       at a time in lexicographic order, which is the order of their suffix array intervals by starting position and
-       then by length, and the cells of the previous string in their longest common prefix are reused */
+    /* the cheapest valid alignment of P against a prefix of the text string of each context (against the whole string
+       if by_end): [0..nodes.size()-1] aligned[x] is the cost and the length of the alignment for the string of
+       nodes[x]; the strings are decoded one at a time in lexicographic order, which is the order of their suffix array
+       intervals by starting position and then by length, and the cells of the previous string in their longest common
+       prefix are reused */
     std::vector<std::pair<uint64_t, uint64_t>> aligned(nodes.size());
     {
         std::vector<uint32_t> order(nodes.size());
@@ -263,7 +269,7 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
         for (uint32_t x : order) {
             decode_matched_string(P, nodes[x].last_piece_idx(), cur);
             const uint64_t lcp = std::mismatch(cur.begin(), cur.end(), prev.begin(), prev.end()).first - cur.begin();
-            aligned[x] = costs.align_reusing(cur, nullptr, lcp);
+            aligned[x] = costs.align_reusing(cur, nullptr, lcp, part);
             std::swap(prev, cur);
         }
     }
@@ -282,7 +288,8 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
 
     std::vector<aprx_occ_t<mode>> occ;
     auto collect = [&](const aprx_occ_t<mode>& o) { occ.emplace_back(o); };
-    report_contexts<mode>(ctxts, collect);
+    if (by_end) report_every_context<mode>(ctxts, collect);
+    else        report_contexts<mode>(ctxts, collect);
     const uint64_t located = occ.size(); // the number of occurrences of the contexts (the ones at the text ends follow)
     std::vector<inp_t> windows; // the windows at the text ends with an occurrence (see locate_at_text_ends_model)
 
@@ -294,7 +301,9 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
         }
     }
 
-    ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
+    // by_end: the cheapest occurrence per end, sorted by position (select_cheapest_per_end)
+    if (by_end) select_cheapest_per_end<mode>(occ);
+    else ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
 
     // one occurrence per position, the cheapest (a position occurs twice only if it is also found at a text end)
     if (occ.size() > located) {
@@ -312,10 +321,13 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
         occ.resize(write_idx);
     }
 
-    // no valid alignment starting at p is cheaper than the occurrence located at p, so the occurrences kept by
-    // select_covering_occurrences cover all valid alignments, unless contexts were dropped
-    if (uniform || costs.prunes()) filter_edit_distance_occurrences<mode>(occ, costs.max_errors());
-    else select_covering_occurrences<mode>(occ, 2 * costs.max_errors() + 1);
+    /* by_start: report_contexts reported the cheapest occurrence per start. Otherwise, no valid alignment starting at p
+       is cheaper than the occurrence located at p, so the occurrences kept by select_covering_occurrences cover all
+       valid alignments, unless contexts were dropped */
+    if (!by_end && !by_start) {
+        if (uniform || costs.prunes()) filter_edit_distance_occurrences<mode>(occ, costs.max_errors());
+        else select_covering_occurrences<mode>(occ, 2 * costs.max_errors() + 1);
+    }
 
     if constexpr (mode == CIGAR) {
         /* [0..nodes.size() + windows.size() - 1] cigar_idx[x] is the index in cigars of the CIGAR of the string of
@@ -331,7 +343,7 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate_model(const
 
                 if (x < nodes.size()) {
                     decode_matched_string(P, nodes[x].last_piece_idx(), M);
-                    costs.align_prefix(M, &cigars.emplace_back());
+                    costs.align_reusing(M, &cigars.emplace_back(), 0, part);
                 } else {
                     costs.align_prefix(windows[x - nodes.size()], &cigars.emplace_back());
                 }
@@ -690,7 +702,9 @@ void apm_edit<idx_t, query_support>::process_part(const model_entry_t<counters_t
         const counters_t min_counters = band != nullptr ? band->final_min_counters(row) : counters_t {};
         if (cost == apm_forbidden || (path_prunes(list, restarted) && is_covered(row, cost))) return;
 
-        if (path_prunes(list, restarted) && k_min <= err && err <= k_max && !costs.exceeds(counters)) {
+        // a cell with the empty string (all of P inserted) is no occurrence and covers no cell
+        if (path_prunes(list, restarted) && k_min <= err && err <= k_max && !costs.exceeds(counters)
+            && node.ctx.pattern_length() > 0) {
             best_cost[row] = cost;
             best_row[row] = row;
         }
