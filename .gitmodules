@@ -1,46 +1,6 @@
-[submodule "external/rcomp"]
-	path = external/rcomp
-	url = https://github.com/kampersanda/rcomp.git
-[submodule "external/OnlineRlbwt"]
-	path = external/OnlineRlbwt
-	url = https://github.com/itomomoti/OnlineRlbwt.git
-[submodule "external/r-index-f"]
-	path = external/r-index-f
-	url = https://github.com/drnatebrown/r-index-f.git
-[submodule "external/pfp-thresholds"]
-	path = external/pfp-thresholds
-	url = https://github.com/maxrossi91/pfp-thresholds.git
-[submodule "external/gsa-is"]
-	path = external/gsa-is
-	url = https://github.com/felipelouza/gsa-is.git
-[submodule "external/block_RLBWT"]
-	path = external/block_RLBWT
-	url = https://github.com/saskeli/block_RLBWT.git
-	branch = new_ops
-[submodule "external/grlBWT"]
-	path = external/grlBWT
-	url = https://github.com/ddiazdom/grlBWT.git
-[submodule "external/r-index"]
-	path = external/r-index
-	url = https://github.com/alshai/r-index.git
 [submodule "external/sparse-map"]
 	path = external/sparse-map
 	url = https://github.com/Tessil/sparse-map.git
-[submodule "external/br-index"]
-	path = external/br-index
-	url = https://github.com/U-Ar/br-index.git
-[submodule "external/fmt"]
-	path = external/fmt
-	url = https://github.com/fmtlib/fmt.git
-[submodule "external/parallel-hashmap"]
-	path = external/parallel-hashmap
-	url = https://github.com/greg7mdp/parallel-hashmap.git
-[submodule "external/columba"]
-	path = external/columba
-	url = https://github.com/biointec/columba.git
-[submodule "external/sassy"]
-	path = external/sassy
-	url = https://github.com/RagnarGrootKoerkamp/sassy
 [submodule "external/string-utils"]
 	path = external/string-utils
 	url = ../string-utils.git

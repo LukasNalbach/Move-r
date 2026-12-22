@@ -1,7 +1,7 @@
 # Move-r
 
 This repository contains move-r, an optimized and parallelized r-index [1, 2], and its bi-directional variant move-rb
-[7] with approximate pattern matching, together with command-line tools, tests and benchmarks.
+[7] with approximate pattern matching, together with command-line tools and tests.
 
 - **Move-r** (`move_r`) counts and locates the occurrences of a pattern, gives access to the BWT and the suffix
   array and reconstructs the text. It locates with a move data structure for Phi_inv or with an RLZ of the
@@ -19,14 +19,13 @@ The standalone RLZSA and LZEndSA indexes of [3, 4] are part of earlier releases 
 - [Command-line tools](#command-line-tools)
 - [C++ usage](#c-usage)
 - [Tests](#tests)
-- [Benchmarks](#benchmarks)
 - [References](#references)
 - [License](#license)
 
 ## Build
 
-Requirements: a C++20 compiler (GCC 13 or later, Clang 18 or later) on a 64-bit x86 CPU, CMake 3.21 or later,
-OpenMP and, for the benchmarks, zlib (`libz-dev`). Tested on Ubuntu 24.04 with GCC 13.3.
+Requirements: a C++20 compiler (GCC 13 or later, Clang 18 or later) on a 64-bit x86 CPU, CMake 3.21 or later
+and OpenMP. Tested on Ubuntu 24.04 with GCC 13.3.
 
 ```shell
 git clone https://github.com/LukasNalbach/Move-r.git
@@ -37,25 +36,21 @@ cmake ..
 make
 ```
 
-`cmake` downloads the git submodules and applies the patches in [patches/](patches/) to them. The command-line tools
-are written to `build/cli/`, the tests to `build/tests/` and the benchmarks to `build/bench/`.
+`cmake` downloads the git submodules. The command-line tools are written to `build/cli/` and the tests to `build/tests/`.
 
 The submodules used by the library are [string-utils](https://github.com/LukasNalbach/string-utils) (file I/O, logging,
 sorting, bit vectors; it includes sdsl-lite, libsais, ips4o, ips2ra, gtl, emhash, sux, malloc_count and googletest),
 [move-data-structure](https://github.com/LukasNalbach/move-data-structure) (the move data structure),
 [rlz-ref](https://github.com/LukasNalbach/rlz-ref) (the RLZ of the differential suffix array),
 [pfp-rlbwt](https://github.com/LukasNalbach/pfp-rlbwt) (the run-length encoded BWT with prefix-free parsing) and
-[sparse-map](https://github.com/Tessil/sparse-map). The other submodules are used by the benchmarks only.
+[sparse-map](https://github.com/Tessil/sparse-map).
 
 ### CMake options
-
-Only with a benchmark option are the submodules of the indexes it compares with downloaded and built.
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `MOVE_R_BUILD_MOVE_R_CLI`, `MOVE_R_BUILD_MOVE_RB_CLI` | `ON` if move-r is the top-level project, else `OFF` | build `move-r` and `move-rb` |
 | `MOVE_R_BUILD_TOOLS_CLI` | `ON` if move-r is the top-level project, else `OFF` | build `gen-patterns`, `gen-repetitive-text`, `print-data-structures` |
-| `MOVE_R_BUILD_MOVE_R_BENCH`, `MOVE_R_BUILD_MOVE_RB_BENCH` | `OFF` | build the benchmarks and the indexes they compare with |
 | `MOVE_R_BUILD_TESTS` | `OFF` | build the tests |
 | `MOVE_R_USE_MALLOC_COUNT` | `ON` | measure the peak memory usage with malloc_count |
 | `MOVE_R_MARCH_NATIVE` | `ON` | compile with `-march=native` |
@@ -76,8 +71,7 @@ compiler comes with Xcode or the Command Line Tools, `xcode-select --install`):
 brew install cmake ninja libomp
 ```
 
-Then build as above. zlib is not needed on macOS (it is used by the benchmarks), and the benchmarks are only
-meant for Linux: leave `MOVE_R_BUILD_MOVE_R_BENCH` and `MOVE_R_BUILD_MOVE_RB_BENCH` off. CMake finds `libomp` in
+Then build as above. CMake finds `libomp` in
 Homebrew or MacPorts, or in the prefix given with `-DOpenMP_ROOT=<prefix>`; see
 [string-utils](https://github.com/LukasNalbach/string-utils#macos) for the details and the differences from Linux.
 Tested on Apple silicon with Apple Clang 21 (macOS 26).
@@ -101,7 +95,7 @@ cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc ^
 ninja -C build
 ```
 
-The benchmarks against other indexes are not built on Windows. The executables of the Clang build need `libomp.dll`,
+The executables of the Clang build need `libomp.dll`,
 which is copied next to them. Blocks of at least 4 MiB are allocated in large pages if the user has the privilege
 "Lock pages in memory" (not with `MOVE_R_HUGE_PAGES=0`).
 
@@ -275,34 +269,13 @@ The tests (`build/tests/test-*`) check random inputs: at most `MOVE_R_TEST_SECON
 `MOVE_R_TEST_ITERATIONS` inputs (default 1000) per function. A failed test prints its seed; with
 `MOVE_R_TEST_SEED=<seed>`, its inputs are repeated.
 
-## Benchmarks
-
-All benchmark tools (in `build/bench/`) print a summary; with `-m <file>`, `RESULT key=value ...` lines are appended
-to a file.
-
-- **move-r-bench**: construction and queries of move-r and other r-indexes (run from the repository directory).
-- **move-r-bench-ops**, **move-rb-bench-ops**: the operations of a move-r or move-rb index for increasing pattern
-  lengths.
-- **move-r-bench-mems**: MEMs and matching statistics of reads with a move-r index, on the whole reads, on fragments of
-  them (e.g. written by KeBaB) or with a k-mer filter.
-- **move-rb-bench-apm**, **move-rb-bench-ext**: approximate matching and bi-directional extension of move-rb compared
-  with columba, b-move, the br-index and sassy; their patterns are generated by **move-rb-gen-apm-queries** and
-  **move-rb-gen-ext-queries**. **bri-build**, **columba-build** and **columba-rlc-build** (in `build/cli/`) build the
-  compared indexes.
-- **fasta-to-text**: writes the text that `build` indexes for a FASTA file, for the tools that read the text itself
-  (e.g. sassy). `fasta-to-text -o genome.txt genome.fa`
-
-The comparison of move-r with other r-indexes is in [benchmarks/move-r.md](benchmarks/move-r.md); how to repeat the
-measurements of [2] and [7] is described in [measurements/move-r/replicate.md](measurements/move-r/replicate.md) and
-[measurements/move-rb/replicate.md](measurements/move-rb/replicate.md).
-
 ## References
 
 [1] Takaaki Nishimoto and Yasuo Tabei. Optimal-time queries on bwt-runs compressed indexes.
 In 48th International Colloquium on Automata, Languages, and Programming (ICALP), 2021. ([paper](https://arxiv.org/abs/2006.05104))
 
 [2] Nico Bertram, Johannes Fischer and Lukas Nalbach. Move-r: Optimizing the r-index.
-In Symposium on Experimental Algorithms (SEA), 2024. ([paper](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.SEA.2024.1), [short slides](slides/move-r-slides-short.pdf), [long slides](slides/move-r-slides-long.pdf))
+In Symposium on Experimental Algorithms (SEA), 2024. ([paper](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.SEA.2024.1))
 
 [3] Bella Zhukova. New space-time trade-offs for pattern matching with compressed indexes.
 PhD thesis, University of Helsinki, Finland, 2024. ([thesis](http://hdl.handle.net/10138/570140))
