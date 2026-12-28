@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -280,17 +281,6 @@ protected:
     template <cigar_mode_t mode>
     using context_ref_t = std::conditional_t<mode == CIGAR, std::pair<const node_t*, uint32_t>, const node_t*>;
 
-    // the data structures of one search of the scheme that search_part, flush_cluster and branch_and_bound share
-    template <typename matrix_word_t>
-    struct search_data_t {
-        const apm_search_steps& steps; // the steps of the search
-        const std::vector<directional_substring<inp_t>>& parts; // [0..p-1] the parts of P
-        std::vector<std::vector<node_t>>& stacks; // [0..p-1] the stack of the depth-first search of step i
-        std::vector<edit_distance_matrix<matrix_word_t>>& matrices_fwd; // [0..p-1] the matrix of part i read to the right
-        std::vector<edit_distance_matrix<matrix_word_t>>& matrices_bwd; // [0..p-1] the matrix of part i read to the left
-        node_set_t& result; // the contexts found by the searches
-    };
-
     /* a range [beg, end] of suffix array positions in T that are reported with the same occurrence length, error
        count and CIGAR index (see effective_intervals) */
     struct __attribute__((packed)) occurrence_interval_t {
@@ -320,17 +310,22 @@ protected:
        num_rows() - 1, each with the context of its row and its edit distance */
     class cluster_t {
     protected:
-        uint64_t _start_depth; // the matched length before the part
-        uint16_t _k_max; // the upper bound of the step
-        uint64_t _last_cell; // the cell set last, or uint64_t(-1) if none is set (the cells after it belong to other paths)
-        std::vector<node_t> _nodes; // [0..size()-1] the context of cell i
+        uint64_t _start_depth = 0; // the matched length before the part
+        uint16_t _k_max = 0; // the upper bound of the step
+        uint64_t _last_cell = uint64_t(-1); // the cell set last, or uint64_t(-1) if none is set (the cells after it belong to other paths)
+        std::vector<node_t> _nodes; // [0..size()-1] the context of cell i (only valid if the cell is set)
         std::vector<uint16_t> _dists; // [0..size()-1] the edit distance of cell i (_k_max + 1 if it is not set)
 
     public:
-        // creates a final column with size cells, none of them set, for a step with the upper bound k_max
-        cluster_t(uint64_t size, uint64_t k_max, uint64_t start_depth)
-            : _start_depth(start_depth), _k_max(k_max), _last_cell(uint64_t(-1)),
-              _nodes(size), _dists(size, k_max + 1) {}
+        // starts a final column with size cells, none of them set, for a step with the upper bound k_max
+        void init(uint64_t size, uint64_t k_max, uint64_t start_depth)
+        {
+            _start_depth = start_depth;
+            _k_max = k_max;
+            _last_cell = uint64_t(-1);
+            if (_nodes.size() < size) _nodes.resize(size);
+            _dists.assign(size, k_max + 1);
+        }
 
         // sets cell idx to a context (not taken) and its edit distance
         void set_cell(uint64_t idx, node_t node, uint16_t dist)
@@ -394,10 +389,10 @@ protected:
             return node;
         }
 
-        // takes (see take_cell) and returns the cells up to _last_cell that are local minima (see is_local_min) with at
-        // most _k_max errors and were not taken before
+        // takes (see take_cell) the cells up to _last_cell that are local minima (see is_local_min) with at most _k_max
+        // errors and were not taken before, and sets minima to them
         template <typename sep_fnc_t>
-        std::vector<node_t> local_minima(sep_fnc_t& at_separator);
+        void local_minima(std::vector<node_t>& minima, sep_fnc_t& at_separator);
 
         /**
          * @brief chooses the cell from which the next step continues in the same direction: the first local minimum
@@ -414,6 +409,27 @@ protected:
             std::vector<uint16_t>& init_dists, sep_fnc_t& at_separator);
     };
 
+    // the buffers of one step in search_part and flush_cluster, which are reused in every call for this step
+    struct step_buffers_t {
+        std::vector<uint16_t> init_dists; // the first column of the matrix
+        cluster_t cluster; // the final column of the current path
+        std::vector<node_t> minima; // the local minima from which the next step continues (see cluster_t::local_minima)
+        std::vector<node_t> descendants; // the descendants carried to the next step (see cluster_t::choose_center)
+        std::vector<uint16_t> dists; // the distances of the chosen cell and of descendants
+    };
+
+    // the data structures of one search of the scheme that search_part, flush_cluster and branch_and_bound share
+    template <typename matrix_word_t>
+    struct search_data_t {
+        const apm_search_steps& steps; // the steps of the search
+        const std::vector<directional_substring<inp_t>>& parts; // [0..p-1] the parts of P
+        std::vector<std::vector<node_t>>& stacks; // [0..p-1] the stack of the depth-first search of step i
+        std::vector<edit_distance_matrix<matrix_word_t>>& matrices_fwd; // [0..p-1] the matrix of part i read to the right
+        std::vector<edit_distance_matrix<matrix_word_t>>& matrices_bwd; // [0..p-1] the matrix of part i read to the left
+        std::vector<step_buffers_t>& buffers; // [0..p-1] the buffers of step i
+        node_set_t& result; // the contexts found by the searches
+    };
+
     /* a member of a context in search_model: an alignment against the string of the context extended by the extension
        ext (see _ext_trie_parent) in the direction of the members of the search (see search_model) */
     struct model_member_t {
@@ -422,12 +438,19 @@ protected:
         uint16_t cost; // the cost of the alignment
     };
 
+    // the number of members for which a context allocates memory when its first member is added
+    static constexpr uint64_t min_members_capacity = 4;
+
+    // the number of members from which on the members of a context are found with _member_positions
+    static constexpr uint64_t min_indexed_members = 32;
+
     // a context reached after a step of a search in search_model, with packed counters of the type counters_t
     template <typename counters_t>
     struct model_entry_t {
         node_t node; // the context; node.ctx.errors() is its smallest error count
         uint16_t cost; // its smallest cost (see apm_cost_band)
         bool covered = false; // true <=> in the next step, the context is continued in the search from a shorter context
+        uint32_t members_id = 0; // the index of the members in the keys of _member_positions, or 0 if they are not in it
         // empty if the entry represents only the string of the context, else the alignments it represents (node.ctx.errors()
         // and cost are their smallest error count and cost)
         std::vector<model_member_t> members;
@@ -443,6 +466,36 @@ protected:
         uint32_t ext; // the extension (see model_member_t)
         uint16_t err_offset;
         uint16_t cost_offset;
+    };
+
+    // the buffers of process_part, which are reused in every call of a query
+    template <typename counters_t>
+    struct part_buffers_t {
+        std::vector<node_t> stack; // the stack of the depth-first search
+        // the lists of members of the paths: [0..num_member_lists-1] are in use
+        std::vector<std::vector<path_member_t>> member_lists;
+        uint32_t num_member_lists = 0;
+        // [0..stack.size()-1] stack_member_list[y] is the index of the list of the path of stack[y], or no_list
+        std::vector<uint32_t> stack_member_list;
+        // [0..stack.size()-1] stack_restarted[y] = 1 <=> the matrices were restarted on the path of stack[y]
+        std::vector<uint8_t> stack_restarted;
+        std::vector<model_member_t> cell_members; // the members of a cell that are inserted
+        // without further errors: [0..stack.size()-1] the cost and the counters of the path of stack[y]
+        std::vector<uint16_t> path_costs;
+        std::vector<counters_t> path_counters;
+        std::vector<counters_t> path_min_counters;
+        // [0..num_rows-1] see process_part
+        std::vector<uint32_t> path_ext;
+        std::vector<uint16_t> best_cost;
+        std::vector<uint64_t> best_row;
+
+        // appends an empty list to member_lists and returns its index
+        uint32_t add_member_list()
+        {
+            if (num_member_lists == member_lists.size()) member_lists.emplace_back();
+            member_lists[num_member_lists].clear();
+            return num_member_lists++;
+        }
     };
 
     // the contexts reached after a step of a search, by the keys of their text strings (see string_key_t)
@@ -472,6 +525,13 @@ protected:
     mutable std::vector<uint32_t> _ext_trie_parent;
     mutable std::vector<uint8_t> _ext_trie_symbol;
     mutable gtl::flat_hash_map<uint64_t, uint32_t> _ext_trie_child;
+
+    /* the positions of the members in the lists model_entry_t::members with at least min_indexed_members members of the
+       map that is being filled: maps member_key(members_id, ext) to the position of the member with the extension ext */
+    mutable gtl::flat_hash_map<uint64_t, uint32_t> _member_positions;
+
+    // the number of lists of members in _member_positions
+    mutable uint32_t _num_indexed_lists = 0;
 
     // ############################# INTERNAL METHODS: TEXT ENDS #############################
 
@@ -753,8 +813,8 @@ protected:
      */
     template <typename matrix_word_t>
     void search_part(node_t& node, uint64_t p_idx, search_data_t<matrix_word_t>& data,
-        const std::vector<node_t>& descendants_prev_dir, const std::vector<node_t>& descendants_other_dir,
-        const std::vector<uint16_t>& dists_prev_dir, const std::vector<uint16_t>& dists_other_dir) const;
+        std::span<const node_t> descendants_prev_dir, std::span<const node_t> descendants_other_dir,
+        std::span<const uint16_t> dists_prev_dir, std::span<const uint16_t> dists_other_dir) const;
 
     /**
      * @brief adds a context at which the last step of a search ends to the result; of two contexts of the same string,
@@ -780,8 +840,8 @@ protected:
      */
     template <typename matrix_word_t>
     void flush_cluster(cluster_t& cluster, uint64_t p_idx, search_data_t<matrix_word_t>& data,
-        const std::vector<uint16_t>& dists_rev, const std::vector<node_t>& descendants_rev,
-        const std::vector<node_t>& remaining_descendants) const;
+        std::span<const uint16_t> dists_rev, std::span<const node_t> descendants_rev,
+        std::span<const node_t> remaining_descendants) const;
 
     /**
      * @brief computes the row of a node in the matrix of the part (the row node.match_len()); if the row has a cell in
@@ -802,8 +862,8 @@ protected:
      */
     template <typename matrix_word_t>
     bool branch_and_bound(edit_distance_matrix<matrix_word_t>& matrix, cluster_t& cluster, const node_t& node,
-        uint64_t p_idx, search_data_t<matrix_word_t>& data, const std::vector<uint16_t>& dists_rev,
-        const std::vector<node_t>& descendants_rev, const std::vector<node_t>& remaining_descendants) const;
+        uint64_t p_idx, search_data_t<matrix_word_t>& data, std::span<const uint16_t> dists_rev,
+        std::span<const node_t> descendants_rev, std::span<const node_t> remaining_descendants) const;
 
     // ############################# INTERNAL METHODS: ERROR MODELS #############################
 
@@ -815,6 +875,29 @@ protected:
 
     // returns the extension parent followed by the symbol sym (see _ext_trie_parent), adding it if it is new
     uint32_t ext_trie_child(uint32_t parent, uint8_t sym) const;
+
+    // returns the key of the member with the extension ext of the list of members with the index members_id
+    static uint64_t member_key(uint32_t members_id, uint32_t ext)
+    {
+        return (uint64_t(members_id) << std::numeric_limits<uint32_t>::digits) | ext;
+    }
+
+    // removes all lists of members from _member_positions (no member may be added to their entries afterwards)
+    void clear_member_positions() const
+    {
+        _member_positions.clear();
+        _num_indexed_lists = 0;
+    }
+
+    /**
+     * @brief returns the position of the member of an entry with an extension
+     * @param entry the entry (its members are added to _member_positions if there are at least min_indexed_members)
+     * @param ext the extension
+     * @param hint the position that is checked first
+     * @return the position in entry.members, or entry.members.size() if the entry has no member with the extension
+     */
+    template <typename counters_t>
+    uint64_t member_position(model_entry_t<counters_t>& entry, uint32_t ext, uint64_t hint) const;
 
     /**
      * @brief returns the entry of the string of a context in a map, inserting the context with an error count and a
@@ -835,9 +918,11 @@ protected:
      * @brief adds a member to an entry, or lowers the error count and the cost of its member with the same extension
      * @param entry the entry (with members)
      * @param mem the member
+     * @param hint the position in entry.members at which the member is searched first
+     * @return the position of the member in entry.members
      */
     template <typename counters_t>
-    static void add_member(model_entry_t<counters_t>& entry, const model_member_t& mem);
+    uint64_t add_member(model_entry_t<counters_t>& entry, const model_member_t& mem, uint64_t hint = 0) const;
 
     /**
      * @brief inserts a context with an error count and a cost into a map, or lowers the error count and the cost of
@@ -974,12 +1059,14 @@ protected:
      *        error count and its cost, and it is marked as covered
      * @param depth see step_contexts
      * @param target the map the contexts are inserted into
+     * @param buffers the buffers
      */
     template <typename matrix_word_t, typename counters_t>
     void process_part(const model_entry_t<counters_t>& entry, const directional_substring<inp_t>& part, uint64_t beg,
         uint64_t end, direction_t dir, bool outer, bool collect_as_members, bool prune, uint64_t k_min, uint64_t k_max,
         edit_distance_matrix<matrix_word_t>& matrix, apm_cost_band<counters_t>* band,
-        string_map_t<counters_t>& step_contexts, uint64_t depth, string_map_t<counters_t>& target) const;
+        string_map_t<counters_t>& step_contexts, uint64_t depth, string_map_t<counters_t>& target,
+        part_buffers_t<counters_t>& buffers) const;
 
 public:
     // ############################# CONSTRUCTORS #############################

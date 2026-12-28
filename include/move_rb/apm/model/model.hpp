@@ -44,6 +44,7 @@
 #include <optional>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <ratio>
 #include <span>
 #include <stdexcept>
@@ -67,7 +68,9 @@ enum apm_op_t : uint8_t {
     APM_SUB = 1,  // a symbol of P aligned to a different text symbol that it does not match (X)
     APM_INS = 2,  // a symbol of P that is absent from the text (I)
     APM_DEL = 4,  // a text symbol that is absent from P (D)
-    APM_OPEN = 8  // the first operation of a run of insertions or of deletions (a gap)
+    APM_OPEN_INS = 8,  // the first operation of a run of insertions (a gap of insertions)
+    APM_OPEN_DEL = 16, // the first operation of a run of deletions (a gap of deletions)
+    APM_OPEN = APM_OPEN_INS | APM_OPEN_DEL // the first operation of a gap
 };
 
 // the cost of an operation that is not allowed
@@ -191,23 +194,26 @@ struct apm_range_t {
  *
  * A substitution of P[i] by the text symbol c is affected if i lies in range, P[i] is in from (or from is empty)
  * and c is in to (or to is empty); an insertion of P[i] if i lies in range and P[i] is in from (or from is empty);
- * a deletion between P[b - 1] and P[b] if b lies strictly inside range (see apm_costs_t::in_range); the opening of a
- * gap if its first insertion or deletion is affected (also on the reverse strand, see apm_costs_t::opens_at_gap_end).
+ * a deletion of the text symbol c between P[b - 1] and P[b] if b lies strictly inside range (see
+ * apm_costs_t::in_range) and c is in to (or to is empty); the opening of a gap if its first insertion or deletion is
+ * affected in this way (also on the reverse strand, see apm_costs_t::opens_at_gap_end).
  */
 struct apm_cost_rule_t {
     uint8_t ops = 0;
     uint16_t cost = 1; // apm_forbidden: the operations are not allowed
     apm_range_t range;
-    std::string from; // symbols of P (substitutions and insertions)
-    std::string to;   // text symbols (substitutions)
+    std::string from; // symbols of P (substitutions, insertions and openings of gaps of insertions)
+    std::string to;   // text symbols (substitutions, deletions and openings of gaps of deletions)
 };
 
-/** @brief a counter: an upper bound on the number of operations ops (a mask of apm_op_t) in a range of P (see
- *         apm_cost_rule_t) */
+/** @brief a counter: an upper bound on the number of operations ops (a mask of apm_op_t) in a range of P that from
+ *         and to affect (see apm_cost_rule_t) */
 struct apm_counter_t {
     uint8_t ops = 0;
     uint16_t max = 0; // at most apm_max_counter_bound
     apm_range_t range;
+    std::string from; // symbols of P (as in apm_cost_rule_t)
+    std::string to;   // text symbols (as in apm_cost_rule_t)
 };
 
 /** @brief a symbol class: a symbol of P in from at a position in range also matches the text symbols in to */
@@ -252,7 +258,7 @@ struct apm_score_factor_t {
  * floor(-log10(f) * scale), and the cost bound is ceil(-log10(min_score) * scale), where scale is the largest number
  * with a cost bound of at most aprx_occ_max_err or, with the edit distance, edit_distance_max_errors (see
  * set_apm_min_score). The rounded costs also admit alignments whose score is slightly below min_score, which the exact
- * score discards (see apm_costs_t::score_reaches); with insertions and deletions, the score of an occurrence is the
+ * score discards (see apm_costs_t::fits_min_score); with insertions and deletions, the score of an occurrence is the
  * largest score of its alignments. With APM_SCORE_MIT, the two further divisors are at least 1, so the product of the
  * factors is an upper bound on the score, and they restrict the number of substitutions (see max_substitutions).
  */
@@ -321,6 +327,20 @@ struct apm_model_t {
     apm_cost_dp_t cost_dp = APM_COST_DP_AUTO; // see apm_cost_dp_t
     bool writes_occurrences = false; // whether every reported occurrence is written to a file (see APM_COST_DP_AUTO)
 
+    // returns whether a cost rule or a quality gives an error another cost than 1 or the opening of a gap another cost than 0
+    bool has_costs() const
+    {
+        auto changes_cost = [](const apm_cost_rule_t& rule) {
+            const bool default_cost = (rule.cost == 1 && !(rule.ops & APM_OPEN)) || (rule.cost == 0 && !(rule.ops & ~APM_OPEN));
+            return rule.cost != apm_forbidden && !default_cost;
+        };
+
+        return quality || std::ranges::any_of(costs, changes_cost);
+    }
+
+    // returns whether the costs of the search are those of the factors of the score (see apm_score_t)
+    bool has_score_costs() const { return score.kind != APM_SCORE_NONE && !score.guide_offset; }
+
     // returns whether the model is the default model
     bool is_default() const
     {
@@ -343,14 +363,15 @@ uint64_t parse_apm_value(std::string_view str, const std::string& what);
 apm_range_t parse_apm_range(std::string_view str);
 
 /**
- * @brief parses a cost rule "<ops>=<cost>[@<range>][/<from>,<to>]", where ops is a subset of the letters s, i, d, o
- *        (substitution, insertion, deletion, gap opening) and cost is a non-negative integer or inf
+ * @brief parses a cost rule "<ops>=<cost>[@<range>][/<from>,<to>]", where ops is a comma-separated list of the
+ *        operations s, i, d, oi, od and o (substitution, insertion, deletion, opening of a gap of insertions, of a gap
+ *        of deletions, of a gap of either kind) and cost is a non-negative integer or inf
  * @param str the rule
  */
 apm_cost_rule_t parse_apm_cost_rule(std::string_view str);
 
 /**
- * @brief parses a counter "<ops>=<max>[@<range>]" (ops as in parse_apm_cost_rule)
+ * @brief parses a counter "<ops>=<max>[@<range>][/<from>,<to>]" (ops and symbols as in parse_apm_cost_rule)
  * @param str the counter
  */
 apm_counter_t parse_apm_counter(std::string_view str);
@@ -464,6 +485,12 @@ protected:
     std::vector<apm_wide_counters> _del_counts;
     std::vector<apm_wide_counters> _ins_open_counts;
     std::vector<apm_wide_counters> _del_open_counts;
+    /* with a counter with symbols: the counter increments of a substitution by rank r ([0..m * _num_ranks - 1]), of a
+       deletion of rank r and of opening a gap of deletions with rank r ([0..(m + 1) * _num_ranks - 1]); then the
+       increments above hold only the counters that count the operation for every text symbol */
+    std::vector<apm_wide_counters> _sub_counts_of_rank;
+    std::vector<apm_wide_counters> _del_counts_of_rank;
+    std::vector<apm_wide_counters> _del_open_counts_of_rank;
     /* the free bytes of all positions: [0.._free_beg[m]-1]; those of P[i] are _free_syms[_free_beg[i], _free_beg[i + 1]), P[i] first */
     std::vector<uint8_t> _free_syms;
     std::vector<uint32_t> _free_beg; // [0..m] see _free_syms
@@ -494,9 +521,14 @@ protected:
     std::vector<double> _ins_score; // [0..m-1] _ins_score[i] is the factor of inserting P[i]
     // [0..(m + 1) * _num_ranks - 1] _del_score[b * _num_ranks + r] is the factor of deleting rank r at boundary b
     std::vector<double> _del_score;
-    /* with a score and without a guide: [0..(m + 1) * _num_ranks - 1] _del_of_rank[b * _num_ranks + r] is the cost of
-       deleting rank r at boundary b, and _del[b] the smallest of these costs */
+    /* with a score without a guide or a deletion rule with text symbols: [0..(m + 1) * _num_ranks - 1]
+       _del_of_rank[b * _num_ranks + r] is the cost of deleting rank r at boundary b, and _del[b] the smallest of these
+       costs */
     std::vector<uint16_t> _del_of_rank;
+    /* with a rule for openings of gaps of deletions with text symbols: [0..(m + 1) * _num_ranks - 1]
+       _del_open_of_rank[b * _num_ranks + r] is the cost of opening a gap of deletions at boundary b whose first deleted
+       symbol (see opens_at_gap_end) has rank r, and _del_open[b] the smallest of these costs */
+    std::vector<uint16_t> _del_open_of_rank;
     bool _score_bulges = false; // the score has factors of the insertions and the deletions (with the edit distance)
     bool _score_reverse = false; // a scored deletion uses the base to the right in guide orientation
     // the distance between the first and the last position of P a factor of the score applies to
@@ -514,7 +546,14 @@ protected:
 
     // ############################# INTERNAL METHODS #############################
 
-    bool score_reaches(double product, uint64_t first, uint64_t last, uint64_t count) const;
+    /**
+     * @brief returns the score of an alignment (see apm_score_t)
+     * @param product the product of the factors of its operations
+     * @param first the position in P of its first operation with a factor
+     * @param last the position in P of its last operation with a factor
+     * @param count the number of these operations
+     */
+    double score_of(double product, uint64_t first, uint64_t last, uint64_t count) const;
 
     /**
      * @brief returns an upper bound on the number of errors (or, if indels_only, of insertions and deletions) of a
@@ -645,7 +684,10 @@ public:
     // returns the cost of deleting a text symbol of rank r at boundary b
     uint16_t del(uint64_t b, uint64_t r) const
     {
-        if (!_score_bulges) return del(b);
+        if (!_score_bulges) {
+            return _del_of_rank.empty() || r >= _num_ranks || del(b) == apm_forbidden ? del(b) : _del_of_rank[b * _num_ranks + r];
+        }
+
         if (r >= _num_ranks || _del_score[b * _num_ranks + r] < _min_score || del(b) == apm_forbidden) return apm_forbidden;
         return _del_of_rank.empty() ? del(b) : _del_of_rank[b * _num_ranks + r];
     }
@@ -660,8 +702,30 @@ public:
        opens_at_gap_end(), else 0 */
     uint16_t ins_open_at_exit(uint64_t i) const { return _opens_at_gap_end ? _ins_open[i] : 0; }
 
-    // returns the cost of opening a gap of deletions at boundary b
+    // returns the smallest cost of opening a gap of deletions at boundary b
     uint16_t del_open(uint64_t b) const { return _del_open[b]; }
+
+    // returns the cost of opening a gap of deletions at boundary b whose first deleted symbol has rank r
+    uint16_t del_open(uint64_t b, uint64_t r) const
+    {
+        return _del_open_of_rank.empty() || r >= _num_ranks || del_open(b) == apm_forbidden ? del_open(b)
+            : _del_open_of_rank[b * _num_ranks + r];
+    }
+
+    /* returns the cost added when a gap of deletions at boundary b is entered with a deletion of rank r: del_open(b, r),
+       or 0 if opens_at_gap_end() */
+    uint16_t del_open_at_entry(uint64_t b, uint64_t r) const { return _opens_at_gap_end ? 0 : del_open(b, r); }
+
+    /* returns the cost added when a gap of deletions at boundary b is left after a deletion of rank r: del_open(b, r)
+       if opens_at_gap_end(), else 0 */
+    uint16_t del_open_at_exit(uint64_t b, uint64_t r) const { return _opens_at_gap_end ? del_open(b, r) : 0; }
+
+    /* returns whether the model has costs of deletions, costs of openings of gaps of deletions or counter increments
+       per text symbol; then only align_with_counters computes exact costs and counters */
+    bool has_tables_per_symbol() const
+    {
+        return !_del_of_rank.empty() || !_del_open_of_rank.empty() || !_sub_counts_of_rank.empty();
+    }
 
     /* returns the number of words of the packed counters: 1 if the counters fit into one word, else
        apm_wide_counter_words; a search uses the type apm_counters<counter_words()> (see with_counters) */
@@ -678,17 +742,33 @@ public:
         return fnc.template operator()<apm_wide_counters>();
     }
 
-    // returns the packed counter increments of a substitution of P[i]
+    // returns the packed increments of the counters that count every substitution of P[i]
     template <typename counters_t = apm_narrow_counters>
     counters_t sub_count(uint64_t i) const { return counters_t::first_words_of(_sub_counts[i]); }
+
+    // returns the packed counter increments of a substitution of P[i] by a text symbol of rank r
+    template <typename counters_t = apm_narrow_counters>
+    counters_t sub_count(uint64_t i, uint64_t r) const
+    {
+        if (_sub_counts_of_rank.empty() || r >= _num_ranks) return sub_count<counters_t>(i);
+        return counters_t::first_words_of(_sub_counts_of_rank[i * _num_ranks + r]);
+    }
 
     // returns the packed counter increments of an insertion of P[i]
     template <typename counters_t = apm_narrow_counters>
     counters_t ins_count(uint64_t i) const { return counters_t::first_words_of(_ins_counts[i]); }
 
-    // returns the packed counter increments of a deletion at boundary b
+    // returns the packed increments of the counters that count every deletion at boundary b
     template <typename counters_t = apm_narrow_counters>
     counters_t del_count(uint64_t b) const { return counters_t::first_words_of(_del_counts[b]); }
+
+    // returns the packed counter increments of a deletion of a text symbol of rank r at boundary b
+    template <typename counters_t = apm_narrow_counters>
+    counters_t del_count(uint64_t b, uint64_t r) const
+    {
+        if (_del_counts_of_rank.empty() || r >= _num_ranks) return del_count<counters_t>(b);
+        return counters_t::first_words_of(_del_counts_of_rank[b * _num_ranks + r]);
+    }
 
     // returns the packed counter increments of opening a gap of insertions at P[i] (see ins_open)
     template <typename counters_t = apm_narrow_counters>
@@ -704,9 +784,27 @@ public:
     counters_t ins_open_count_at_exit(uint64_t i) const
     { return _opens_at_gap_end ? ins_open_count<counters_t>(i) : counters_t {}; }
 
-    // returns the packed counter increments of opening a gap of deletions at boundary b
+    // returns the packed increments of the counters that count every opening of a gap of deletions at boundary b
     template <typename counters_t = apm_narrow_counters>
     counters_t del_open_count(uint64_t b) const { return counters_t::first_words_of(_del_open_counts[b]); }
+
+    // returns the packed counter increments of opening a gap of deletions at boundary b with a deletion of rank r
+    template <typename counters_t = apm_narrow_counters>
+    counters_t del_open_count(uint64_t b, uint64_t r) const
+    {
+        if (_del_open_counts_of_rank.empty() || r >= _num_ranks) return del_open_count<counters_t>(b);
+        return counters_t::first_words_of(_del_open_counts_of_rank[b * _num_ranks + r]);
+    }
+
+    // returns the packed counter increments added when a gap of deletions is entered (see del_open_at_entry)
+    template <typename counters_t = apm_narrow_counters>
+    counters_t del_open_count_at_entry(uint64_t b, uint64_t r) const
+    { return _opens_at_gap_end ? counters_t {} : del_open_count<counters_t>(b, r); }
+
+    // returns the packed counter increments added when a gap of deletions is left (see del_open_at_exit)
+    template <typename counters_t = apm_narrow_counters>
+    counters_t del_open_count_at_exit(uint64_t b, uint64_t r) const
+    { return _opens_at_gap_end ? del_open_count<counters_t>(b, r) : counters_t {}; }
 
     // returns the number of counters
     uint64_t num_counters() const { return _num_counters; }
@@ -761,10 +859,13 @@ public:
     bool scores() const { return _score_kind != APM_SCORE_NONE; }
 
     /**
-     * @brief returns whether the score of an alignment reaches the threshold (see apm_score_t)
+     * @brief returns whether the score of an alignment is at least the threshold (see apm_score_t)
      * @param subs the substitutions of the alignment, as pairs (position in P, text symbol), in any order
      */
-    bool score_reaches(std::span<const std::pair<uint64_t, uint8_t>> subs) const;
+    bool fits_min_score(std::span<const std::pair<uint64_t, uint8_t>> subs) const;
+
+    // returns the score of an alignment of P that the search has found (see apm_score_t)
+    double score_of(const cigar_t<uint8_t>& cigar) const;
 
     /* returns whether opening a gap has a cost or is counted (then the cost and the counters of an insertion or a
        deletion depend on the preceding operation) */
@@ -795,7 +896,8 @@ public:
     /**
      * @brief returns the largest cost by which apm_cost_band can underestimate the cost of an alignment of a part
      *        compared to the cost of the whole alignment: the openings of the gaps at the two ends of the part
-     *        (2 * the largest cost of opening a gap of insertions + the largest cost of opening a gap of deletions)
+     *        (2 * the largest cost of opening a gap of insertions + the largest cost of opening a gap of deletions), or
+     *        apm_forbidden if the cost of opening a gap of deletions depends on the deleted symbol
      */
     uint16_t prune_slack() const { return _prune_slack; }
 
@@ -1020,22 +1122,35 @@ class apm_partition;
 
 /* the anchored search is run if the anchor occurs at most apm_anchor_factor times as often as the median first part of the
    searches of the scheme if there are fewer than apm_short_part_length positions outside the anchor per part, else if it
-   occurs at most 1 / apm_anchor_factor times as often (see apm_runs_anchored_search) */
+   occurs at most 1 / apm_anchor_factor times as often; if a first part has free symbols, it is run if the anchor occurs at
+   most apm_free_anchor_share times as often as all first parts together (see apm_runs_anchored_search) */
 inline constexpr uint64_t apm_anchor_factor = 2;
 inline constexpr uint64_t apm_short_part_length = 3;
+using apm_free_anchor_share = std::ratio<3, 4>;
+
+// the symbols that parts of a pattern match: only their own ones, or also free symbols (see apm_costs_t::has_free)
+enum apm_part_symbols_t : uint8_t { OWN_SYMBOLS, FREE_SYMBOLS };
 
 /**
  * @brief returns whether the anchored search is run instead of the searches of the scheme (see apm_model_plan), by comparing
- *        the number of occurrences of the anchor with the median of those of the first parts of the searches
+ *        the number of occurrences of the anchor with those of the first parts of the searches: with their sum if one of
+ *        them has free symbols, else with their median (for an even number of searches, the smaller one of the two middle
+ *        values)
  * @param anchor_occ the number of occurrences of the anchor
- * @param first_occ the numbers of occurrences of the first parts of the searches (at least one); a part with free symbols
- *        counts as occurring std::numeric_limits<uint64_t>::max() times
+ * @param first_occ the numbers of occurrences of the first parts of the searches (at least one, see apm_partition::num_occ)
  * @param num_outside the number of positions of the pattern outside the anchor
  * @param num_parts the number of parts of the scheme
+ * @param first_symbols FREE_SYMBOLS if one of the first parts has free symbols
  */
-inline bool apm_runs_anchored_search(uint64_t anchor_occ, std::vector<uint64_t> first_occ, uint64_t num_outside, uint64_t num_parts)
+inline bool apm_runs_anchored_search(uint64_t anchor_occ, std::vector<uint64_t> first_occ, uint64_t num_outside, uint64_t num_parts,
+    apm_part_symbols_t first_symbols)
 {
-    const auto median = first_occ.begin() + first_occ.size() / 2;
+    if (first_symbols == FREE_SYMBOLS) {
+        const uint64_t sum = std::accumulate(first_occ.begin(), first_occ.end(), uint64_t{0});
+        return apm_free_anchor_share::den * anchor_occ <= apm_free_anchor_share::num * sum;
+    }
+
+    const auto median = first_occ.begin() + (first_occ.size() - 1) / 2;
     std::nth_element(first_occ.begin(), median, first_occ.end());
     const bool short_parts = num_outside < apm_short_part_length * num_parts;
     return short_parts ? div_ceil(anchor_occ, apm_anchor_factor) <= *median : apm_anchor_factor * anchor_occ <= *median;
@@ -1104,12 +1219,17 @@ public:
 
         if (a_beg < a_end && params.anchored_search) {
             std::vector<uint64_t> first_occ; // the numbers of occurrences of the first parts of the searches
-            for (const search_t& S : scheme.S) first_occ.emplace_back(_partition.num_occ(S[0].part));
+            apm_part_symbols_t first_symbols = OWN_SYMBOLS;
+
+            for (const search_t& S : scheme.S) {
+                first_occ.emplace_back(_partition.num_occ(P, S[0].part));
+                if (!_partition.has_context(S[0].part)) first_symbols = FREE_SYMBOLS;
+            }
 
             /* the anchored search: the anchor, then the parts on the side of the anchor with more positions, then the parts
                on the other side, with the bounds of the parts of _partition outside the anchor; the steps on a side with few
                positions filter little, since they allow all errors */
-            if (apm_runs_anchored_search(_partition.num_occ_of(P, a_beg, a_end), std::move(first_occ), m - (a_end - a_beg), p)) {
+            if (apm_runs_anchored_search(_partition.num_occ_of(P, a_beg, a_end), std::move(first_occ), m - (a_end - a_beg), p, first_symbols)) {
                 std::vector<uint64_t> bounds { 0, a_beg, a_end, m };
                 for (uint64_t b : _partition.bounds()) if (b < a_beg || b > a_end) bounds.emplace_back(b);
                 std::sort(bounds.begin(), bounds.end());

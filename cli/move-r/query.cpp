@@ -174,20 +174,20 @@ void run_queries(const move_r<support>& index)
             if (!st.rc_occurrences.empty()) ips2ra::sort(st.rc_occurrences.begin(), st.rc_occurrences.end(), key_of_value {});
 
             if (cli.output_file.is_open()) {
-                string_appender out(chunk.out(j, occurrences_out));
+                string_appender out(chunk.unordered_out(occurrences_out));
                 out << pattern.name << '\t' << count;
                 for (uint64_t occ : st.occurrences) out << '\t' << occ;
                 out << '\n';
             }
 
             if (sam_output || bed_output) {
-                string_appender sam(chunk.out(j, sam_out));
-                string_appender bed(chunk.out(j, bed_out));
+                string_appender sam(chunk.unordered_out(sam_out));
+                string_appender bed(chunk.unordered_out(bed_out));
                 write_exact_records(sam_output ? &sam : nullptr, bed_output ? &bed : nullptr, sequences,
                     st.last_sequence, pattern.name, m, count, st.occurrences, st.rc_occurrences);
             }
 
-            if (cli.output_file.is_open() || sam_output || bed_output) chunk.write(j);
+            if (cli.output_file.is_open() || sam_output || bed_output) chunk.end_unordered_out();
             st.occurrences.clear();
             st.rc_occurrences.clear();
         }

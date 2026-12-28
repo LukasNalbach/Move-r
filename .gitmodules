@@ -13,3 +13,6 @@
 [submodule "external/move-data-structure"]
 	path = external/move-data-structure
 	url = ../move-data-structure.git
+[submodule "external/libdeflate"]
+	path = external/libdeflate
+	url = https://github.com/ebiggers/libdeflate.git

@@ -67,18 +67,18 @@ inline void print_apm_model_options(help_printer& h, bool locate)
 {
     h.group("error model (by default, each error has cost 1; an alignment is valid if its total cost is at most k)");
     h.option("-cost <rule>", "<ops>=<cost>[@<range>][/<from>,<to>], repeatable", "set the cost of the operations "
-        "<ops> in <range> (for substitutions of a pattern symbol in <from> by a text symbol in <to>; empty: all); "
+        "<ops> in <range> (<from>: pattern symbols, for s, i and oi; <to>: text symbols, for s, d and od; empty: all); "
         "where rules overlap, the later one applies");
     const uint64_t smallest_lane_bound = (uint64_t(1) << (apm_min_counter_lane_bits - 1)) - 1;
     const std::string per_word = std::to_string(apm_counter_word_bits) + " / w";
-    h.option("-max-ops <counter>", "<ops>=<n>[@<range>], n <= " + std::to_string(apm_max_counter_bound) + ", repeatable",
-        "at most n of the operations <ops> in <range>; a query has at most " + std::to_string(apm_wide_counter_words)
+    h.option("-max-ops <counter>", "<ops>=<n>[@<range>][/<from>,<to>], n <= " + std::to_string(apm_max_counter_bound) + ", repeatable",
+        "at most n of the operations <ops> in <range> (symbols as for -cost); a query has at most " + std::to_string(apm_wide_counter_words)
         + " * (" + per_word + ") counters with n > 0, where w is the number of bits of its largest n plus 1, but at "
         "least " + std::to_string(apm_min_counter_lane_bits) + " (" + std::to_string(apm_max_counters) + " counters if "
         "every n is at most " + std::to_string(smallest_lane_bound) + "); with more than " + per_word + " counters, "
         "the counters of an alignment take " + std::to_string(apm_wide_counter_words * apm_counter_word_bits)
         + " instead of " + std::to_string(apm_counter_word_bits) + " bits");
-    h.option("-exact <range>", "", "no errors in <range> (as -cost sid=inf@<range>)");
+    h.option("-exact <range>", "", "no errors in <range> (as -cost s,i,d=inf@<range>)");
     h.option("-score <score>", "cfd | mit | <file>", "a score in [0, 1] that multiplies one factor per substitution, "
         "by its position in the pattern and its symbols, and with -d edit one factor per insertion, by its position and "
         "the inserted pattern symbol, and per deletion, by the position to its right and the deleted text symbol; it "
@@ -103,7 +103,7 @@ inline void print_apm_model_options(help_printer& h, bool locate)
         "this threshold to the power of 1/" + std::to_string(max_edit_errors) + ", so that an occurrence has at most "
         + std::to_string(max_edit_errors) + " insertions and deletions. With -crispr, -k is <s> + <b>, and a "
         "substitution or a bulge whose factor is below this threshold is not allowed. The reported occurrences are "
-        "those whose exact score reaches the threshold; with insertions and deletions, the score of an occurrence is "
+        "those with an exact score of at least the threshold; with insertions and deletions, the score of an occurrence is "
         "the largest score of its alignments.");
     h.option("-match <class>", "<from>,<to>[@<range>], repeatable", "a pattern symbol in <from> also matches the text "
         "symbols in <to>");
@@ -120,17 +120,18 @@ inline void print_apm_model_options(help_printer& h, bool locate)
         "auto: chosen per pattern such that the error-free part of a search has, on average, as many positions as "
         "possible at which every other text symbol counts as an error");
 
-    h.text(std::string("<ops>: letters s (substitution), i (insertion: a pattern symbol absent from the text), d "
-        "(deletion: a text symbol absent from the pattern), o (opening a gap of insertions or deletions, at the first "
-        "operation of the gap); <cost>: an integer, or inf (the operation is not allowed). <range>: <a>:<b>, <a>:, "
-        ":<b> or <i>, positions of the pattern") + (locate ? " (of the read with -sam or -paf)" : "")
+    h.text(std::string("<ops>: comma-separated list of s (substitution), i (insertion: a pattern symbol absent from the "
+        "text), d (deletion: a text symbol absent from the pattern), oi (opening a gap of insertions), od (opening a gap of "
+        "deletions) and o (both openings; a gap opens at its first operation); <cost>: an integer, or inf (the operation is not allowed). <range>: <a>:<b>, <a>:, "
+        ":<b> or <i>, positions of the pattern") + (locate ? " (of the read with -sam, -bam or -paf)" : "")
         + "; negative values are counted from the end (-5: the last 5 symbols). With an error model, the cost of an "
         "occurrence is reported as its number of errors"
-        + (locate ? ". With -d edit, for every valid alignment, an occurrence with at most the same cost is reported "
+        + (locate ? " (with -sam, -bam or -paf: in the tag AS, see -tags). With -d edit, for every valid alignment, an "
+        "occurrence with at most the same cost is reported "
         "whose start is at most 2e + 1 positions away from the start of the alignment, where e is the largest number "
         "of errors in a valid alignment. If no error is possible at the last symbol of the pattern (e.g. with -exact "
         "-1:), one occurrence is reported for every text position at which a valid alignment ends instead (on the "
-        "reverse strand with -sam or -paf: starts), with the smallest cost of these alignments; if none is possible at "
+        "reverse strand with -sam, -bam or -paf: starts), with the smallest cost of these alignments; if none is possible at "
         "its first symbol, one for every position at which one starts (on the reverse strand: ends)." : "."));
 }
 
@@ -155,19 +156,32 @@ inline void print_crispr_options(help_printer& h, bool locate)
 inline void print_apm_output_options(help_printer& h, bool locate, const std::string& built_with)
 {
     if (locate) {
-        h.option("-sam <file>", "a path", "write the occurrences in SAM format, with CIGAR and the tags NM and MD (index "
-            "built with " + built_with + ")");
+        h.option("-sam <file>", "a path", "write the occurrences in SAM format, one record per occurrence "
+            "(index built with " + built_with + ")");
+        h.option("-bam <file>", "a path", "write the records of -sam in BAM format (compressed); can be combined with -sam");
         h.option("-paf <file>", "a path", "write the occurrences in PAF format, one line per occurrence (index built "
-            "with " + built_with + "); can be combined with -sam");
+            "with " + built_with + "); can be combined with -sam and -bam");
         h.option("-bed <file>", "a path", "write the occurrences in BED format (0-based half-open intervals; index "
-            "built with " + built_with + "); can be combined with -sam and -paf");
-        h.option("-sam-seq", "", "with -sam: write the read (SEQ) and its qualities (QUAL) in the primary record");
-        h.option("-primary-only", "", "with -sam: write only the primary record of each read (an occurrence with the fewest "
+            "built with " + built_with + "); can be combined with -sam, -bam and -paf; the score of a record is 1000 times "
+            "that of -score, or 0");
+        h.option("-tags <list>", "tags separated by commas, or none (default: " + alignment_tag_list(default_alignment_tags) + ")",
+            "with -sam, -bam or -paf: the tags of the records\n"
+            "NM: the number of errors; AS (only with -cost or -qual): the negative cost; sc (only with -score): the score "
+            "of the alignment; MD (not with -paf or -no-cigar): the text symbols at the mismatches and deletions; NH (not "
+            "with -paf): the number of occurrences of the read; HI (not with -paf): the number of the record among those of "
+            "the read, starting with 1");
+        h.option("-bam-level <level>", "integer in [0, " + std::to_string(max_bgzf_level) + "] (default: "
+            + std::to_string(default_bgzf_level) + ")", "with -bam: the level of the compression; 0: no compression, higher levels: "
+            "a smaller file and a longer time");
+        h.option("-no-seq", "", "with -sam or -bam: do not write the read (SEQ) and its qualities (QUAL), which else only the "
+            "primary record of the read contains");
+        h.option("-primary-only", "", "with -sam or -bam: write only the primary record of each read (an occurrence with the fewest "
             "errors)");
-        h.option("-no-cigar", "", "with -sam or -paf: do not compute or write CIGARs");
+        h.option("-no-cigar", "", "with -sam, -bam or -paf: do not write CIGARs");
         h.option("-strings <file>", "a path", "write one line per alignment of a read on a strand (index built with "
-            + built_with + "): the name of the read, the strand, the text string, the number of errors, the CIGAR, "
-            "the number of occurrences and the number of sequences that contain one; occurrences with the same CIGAR "
+            + built_with + "): the name of the read, the strand, the text string, the number of errors (with -cost "
+            "or -qual, the cost), the CIGAR, the number of occurrences, the number of sequences that contain one and, with "
+            "-score, the score of the alignment; occurrences with the same CIGAR "
             "share a line, and a text symbol that matches through a class (-match, -iupac) is written as the read "
             "symbol");
         h.option("-strings-names", "", "with -strings: also write the names of these sequences, separated by commas");
@@ -243,6 +257,8 @@ inline bool read_apm_query_option(cli_arguments& args, const std::string& option
         apm.path_hist_file = args.value(option);
     } else if (option == "-sam" && apm.locate) {
         apm.path_sam_file = args.value(option);
+    } else if (option == "-bam" && apm.locate) {
+        apm.path_bam_file = args.value(option);
     } else if (option == "-paf" && apm.locate) {
         apm.path_paf_file = args.value(option);
     } else if (option == "-bed" && apm.locate) {
@@ -251,14 +267,18 @@ inline bool read_apm_query_option(cli_arguments& args, const std::string& option
         apm.path_strings_file = args.value(option);
     } else if (option == "-strings-names" && apm.locate) {
         apm.strings_sequences = true;
-    } else if (option == "-sam-seq" && apm.locate) {
-        apm.write_seq = true;
+    } else if (option == "-tags" && apm.locate) {
+        apm.records.tags = parse_alignment_tags(args.value(option));
+    } else if (option == "-bam-level" && apm.locate) {
+        apm.bam_level = args.integer(option, 0, max_bgzf_level);
+    } else if (option == "-no-seq" && apm.locate) {
+        apm.records.write_seq = false;
     } else if (option == "-no-revcompl" && apm.locate) {
         apm.reverse_complements = false;
     } else if (option == "-primary-only" && apm.locate) {
-        apm.best_only = true;
+        apm.records.best_only = true;
     } else if (option == "-no-cigar" && apm.locate) {
-        apm.no_cigar = true;
+        apm.records.write_cigar = false;
     } else if (option == "-cost") {
         read_model_option([&](const std::string& value) { model.costs.emplace_back(parse_apm_cost_rule(value)); });
     } else if (option == "-max-ops") {
@@ -465,9 +485,9 @@ inline void check_apm_query_options(apm_query_cli_t& apm)
         throw usage_error("with locate, -k is at most " + std::to_string(aprx_occ_max_err));
     if (!apm.locate && apm.metric == EDIT_DISTANCE && has_error_model(apm))
         throw usage_error("count with -d edit does not take an error model");
-    if (apm.best_only && apm.path_sam_file.empty()) throw usage_error("-primary-only needs -sam");
+    if (apm.records.best_only && apm.path_sam_file.empty() && apm.path_bam_file.empty()) throw usage_error("-primary-only needs -sam or -bam");
     if (apm.strings_sequences && apm.path_strings_file.empty()) throw usage_error("-strings-names needs -strings");
-    if (apm.no_cigar && !apm.path_strings_file.empty()) throw usage_error("-strings needs the CIGARs (no -no-cigar)");
+    if (!apm.records.write_cigar && !apm.path_strings_file.empty()) throw usage_error("-strings needs the CIGARs (no -no-cigar)");
 }
 
 template <typename index_t, typename log_sizes_fnc_t>
@@ -586,6 +606,7 @@ inline void locate_strand(const apm_query_cli_t& apm, const index_t& index, cons
     const std::string& read, const std::string& qual, bool reverse, strand_occurrences_t<cm>& strand)
 {
     strand.clear();
+    strand.err_kind = apm.err_kind(name);
 
     // locates the occurrences with at most the given number of errors (or the cost bound of the error model) into occ
     auto locate_with_bound = [&](uint64_t errors, std::vector<aprx_occ_t<cm>>& occ) {
@@ -599,6 +620,12 @@ inline void locate_strand(const apm_query_cli_t& apm, const index_t& index, cons
         }
 
         strand.cigars = index.template locate<cm>(read, scheme, metric, occ, params);
+        strand.scores.clear();
+
+        if (costs != nullptr && costs->scores()) {
+            for (const cigar_t<uint8_t>& cigar : strand.cigars) strand.scores.push_back(float(costs->score_of(cigar)));
+        }
+
         // the edit-distance occurrences of an error model are already sorted and selected (see apm_params_t)
         if (costs != nullptr && metric == EDIT_DISTANCE) return;
         ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
@@ -616,38 +643,41 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     pattern_reader patterns(run.path_patterns_file);
     require_readable(patterns, run.path_patterns_file);
     const bool write_sam = apm.sam_file.is_open();
+    const bool write_bam = apm.bam_file.is_open();
     const bool write_paf = apm.paf_file.is_open();
     const bool write_bed = apm.bed_file.is_open();
     const bool write_strings = apm.strings_file.is_open();
     // true <=> the patterns are reads whose occurrences are written as alignments
-    const bool write_alignments = write_sam || write_paf || write_bed || write_strings;
+    const bool write_alignments = write_sam || write_bam || write_paf || write_bed || write_strings;
     apm.apm_model.writes_occurrences = write_alignments || run.output_file.is_open();
     const uint64_t threads = run.options.threads;
     const fasta_sequence_data& sequences = index.seq_data();
     const document_map* documents = run.documents;
 
     if (write_alignments && documents != nullptr)
-        throw usage_error("-docs cannot be combined with -sam, -paf, -bed and -strings");
+        throw usage_error("-docs cannot be combined with -sam, -bam, -paf, -bed and -strings");
 
     if (write_alignments && !sequences.has_sequences()) {
-        throw std::runtime_error(std::string(write_sam ? "-sam" : write_paf ? "-paf" : write_bed ? "-bed" : "-strings")
+        throw std::runtime_error(std::string(write_sam ? "-sam" : write_bam ? "-bam" : write_paf ? "-paf" : write_bed ? "-bed" : "-strings")
             + " needs an index built with " + run.built_with + " (" + run.path_index_file + " stores no sequences)");
     }
 
     if (write_sam) write_sam_header(apm.sam_file, sequences, apm.tool, apm.command_line);
+    if (write_bam) write_bam_header(apm.bam_file, sequences, apm.tool, apm.command_line, threads, apm.bam_level);
     const uint64_t baseline_alloc = malloc_count_current();
     malloc_count_reset_peak();
 
     // the counters and buffers of a thread
     struct alignas(cache_line_bytes) thread_state_t {
-        std::vector<aprx_occ_t<>> occurrences; // the occurrences of the current pattern (without -sam, -paf, -bed and -strings)
+        std::vector<aprx_occ_t<>> occurrences; // the occurrences of the current pattern (without -sam, -bam, -paf, -bed and -strings)
         std::vector<uint64_t> pattern_documents; // -docs: the documents of the current pattern, in increasing order
-        strand_occurrences_t<cm> fwd; // with -sam, -paf, -bed or -strings: the occurrences of the current read
-        strand_occurrences_t<cm> rc; // with -sam, -paf, -bed or -strings: the occurrences of the reverse complement of the read
+        strand_occurrences_t<cm> fwd; // with -sam, -bam, -paf, -bed or -strings: the occurrences of the current read
+        strand_occurrences_t<cm> rc; // with -sam, -bam, -paf, -bed or -strings: the occurrences of the reverse complement of the read
         uint64_t last_sequence_sam = 0; // index of the sequence of the previous SAM record (see sequence_index)
         uint64_t last_sequence_paf = 0; // index of the sequence of the previous PAF record (see sequence_index)
         uint64_t last_sequence_bed = 0; // index of the sequence of the previous BED record (see sequence_index)
         uint64_t last_sequence_strings = 0; // index of the sequence of the previous -strings occurrence
+        std::optional<bam_writer> bam; // -bam: writes the BAM records
         string_groups_t string_groups; // the buffers of -strings
         uint64_t num_occurrences = 0;
         uint64_t num_documents = 0; // -docs
@@ -656,11 +686,13 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     };
 
     std::vector<thread_state_t> states(threads);
+    if (write_bam) for (thread_state_t& st : states) st.bam.emplace(apm.bam_level);
     // the order of processing.outputs
-    enum output_t : uint64_t { occurrences_out, sam_out, paf_out, bed_out, strings_out };
+    enum output_t : uint64_t { occurrences_out, sam_out, bam_out, paf_out, bed_out, strings_out };
     pattern_processing_t processing { .threads = threads, .outputs = {
         run.output_file.is_open() ? &run.output_file : nullptr,
         write_sam ? &apm.sam_file : nullptr,
+        write_bam ? &apm.bam_file : nullptr,
         write_paf ? &apm.paf_file : nullptr,
         write_bed ? &apm.bed_file : nullptr,
         write_strings ? &apm.strings_file : nullptr }, .prefix = apm.pattern_prefix, .suffix = apm.pattern_suffix,
@@ -677,7 +709,7 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
                 const std::string& qual = record.quality;
                 const std::string& pattern = record.seq;
 
-                // -sam, -paf, -bed or -strings: the read is aligned on both strands (without -no-revcompl)
+                // -sam, -bam, -paf, -bed or -strings: the read is aligned on both strands (without -no-revcompl)
                 if (write_alignments) {
                     auto start = now();
                     locate_strand<cm>(apm, index, qname, pattern, qual, false, st.fwd);
@@ -696,32 +728,37 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
                     st.checksum += num_read_occurrences;
 
                     if (write_sam) {
-                        string_appender sam(chunk.out(j, sam_out));
+                        string_appender sam(chunk.unordered_out(sam_out));
                         write_sam_records<cm>(sam, sequences, st.last_sequence_sam, qname, pattern, rc_seq, qual,
-                            st.fwd, st.rc, apm.write_seq, apm.best_only);
+                            st.fwd, st.rc, apm.records);
+                    }
+
+                    if (write_bam) {
+                        st.bam->write_records(chunk.unordered_out(bam_out), sequences, qname, pattern, rc_seq,
+                            qual, st.fwd, st.rc, apm.records);
                     }
 
                     if (write_paf) {
-                        string_appender paf(chunk.out(j, paf_out));
-                        write_paf_records<cm>(paf, sequences, st.last_sequence_paf, qname, pattern.size(), st.fwd, false);
-                        write_paf_records<cm>(paf, sequences, st.last_sequence_paf, qname, pattern.size(), st.rc, true);
+                        string_appender paf(chunk.unordered_out(paf_out));
+                        write_paf_records<cm>(paf, sequences, st.last_sequence_paf, qname, pattern.size(), st.fwd, false, apm.records);
+                        write_paf_records<cm>(paf, sequences, st.last_sequence_paf, qname, pattern.size(), st.rc, true, apm.records);
                     }
 
                     if (write_bed) {
-                        string_appender bed(chunk.out(j, bed_out));
+                        string_appender bed(chunk.unordered_out(bed_out));
                         write_bed_records<cm>(bed, sequences, st.last_sequence_bed, qname, st.fwd, false);
                         write_bed_records<cm>(bed, sequences, st.last_sequence_bed, qname, st.rc, true);
                     }
 
                     if constexpr (cm == CIGAR) if (write_strings) {
-                        string_appender strings(chunk.out(j, strings_out));
+                        string_appender strings(chunk.unordered_out(strings_out));
                         write_string_records(strings, sequences, st.last_sequence_strings, qname, pattern, st.fwd,
                             false, apm.strings_sequences, st.string_groups);
                         write_string_records(strings, sequences, st.last_sequence_strings, qname, rc_seq, st.rc, true,
                             apm.strings_sequences, st.string_groups);
                     }
 
-                    chunk.write(j);
+                    chunk.end_unordered_out();
                     continue;
                 }
 
@@ -769,26 +806,29 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
                 st.time_locate += time_diff_ns(start, now());
 
                 if (run.output_file.is_open() && documents != nullptr) {
-                    string_appender out(chunk.out(j, occurrences_out));
+                    string_appender out(chunk.unordered_out(occurrences_out));
                     out << qname << '\t' << occurrences.size() << '\t' << st.pattern_documents.size() << '\t';
                     append_document_names(out, *documents, st.pattern_documents);
                     out << '\n';
-                    chunk.write(j);
+                    chunk.end_unordered_out();
                 } else if (run.output_file.is_open()) {
                     if (metric == HAMMING_DISTANCE) ips2ra::sort(occurrences.begin(), occurrences.end(), key_of_pos {});
-                    string_appender out(chunk.out(j, occurrences_out));
+                    string_appender out(chunk.unordered_out(occurrences_out));
                     out << qname << '\t' << occurrences.size();
                     for (const auto& occ : occurrences) out << '\t' << occ.pos() << ':' << occ.len() << ':' << occ.err();
                     out << '\n';
-                    chunk.write(j);
+                    chunk.end_unordered_out();
                 }
 
                 st.checksum += occurrences.size();
                 for (const auto& occ : occurrences) st.checksum += occ.pos() + occ.err();
                 occurrences.clear();
             }
+
+            if (write_bam) st.bam->flush(chunk.unordered_out(bam_out));
         });
 
+    if (write_bam) write_bam_end(apm.bam_file);
     const uint64_t num_patterns = totals.patterns;
     uint64_t num_occurrences = 0;
     uint64_t num_documents = 0;
@@ -836,6 +876,7 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     }
 
     if (write_sam) std::cout << "wrote SAM output to " << apm.path_sam_file << std::endl;
+    if (write_bam) std::cout << "wrote BAM output to " << apm.path_bam_file << std::endl;
     if (write_paf) std::cout << "wrote PAF output to " << apm.path_paf_file << std::endl;
     if (write_bed) std::cout << "wrote BED output to " << apm.path_bed_file << std::endl;
     if (write_strings) std::cout << "wrote the strings to " << apm.path_strings_file << std::endl;

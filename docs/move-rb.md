@@ -28,7 +28,6 @@ The construction parameters are those of move-r (`move_r_params`, see [move-r.md
 
 - `context_table_share`: the maximum size of a table of the search contexts of all short patterns, at which a search
   starts, as a fraction of the index size (default 0.05; 0: no table);
-- `context_tables_single_length`: with `true`, the table is stored for one pattern length only;
 - `documents`: the documents of the text (`_locate_move` and `_locate_rlzsa` only, see [Documents](#documents)).
 
 ```cpp
@@ -369,7 +368,7 @@ insertions, deletions and gap openings (at the first operation of a gap) per ran
 the number of operations in a range, symbol classes and IUPAC codes. It is compiled for a pattern; the cost of an
 occurrence is reported as its error count. With the edit distance, `locate` reports the occurrences of a model in
 increasing order of their positions: if no error is possible at the last symbol of P (`apm_costs_t::exact_last`, e.g.
-with the rule `sid=inf@-1:`), one occurrence for every text position at which a valid alignment ends, with the smallest
+with the rule `s,i,d=inf@-1:`), one occurrence for every text position at which a valid alignment ends, with the smallest
 cost of these alignments; else if no error is possible at the first symbol of P (`apm_costs_t::exact_first`), one for
 every position at which a valid alignment starts; otherwise, for every valid alignment, an occurrence with at most its
 cost that starts at most 2e + 1 positions away from it, where e is `apm_costs_t::max_errors()`.
@@ -387,8 +386,8 @@ that the threshold has the cost 65534, the largest cost an occurrence stores, or
 number of errors of its search, and rounded down. With the edit distance, every factor of an insertion or a deletion
 must have a cost of at least 1 (at most the threshold to the power of 1/682), else `set_apm_min_score` throws, so that a
 valid alignment has at most 682 of them; the cost of a deletion depends on the deleted symbol
-(`apm_costs_t::del(b, r)`). The search then reports the occurrences whose exact score reaches the threshold
-(`apm_costs_t::score_reaches`); with insertions and deletions, the score of an occurrence is the largest score of its
+(`apm_costs_t::del(b, r)`). The search then reports the occurrences with an exact score of at least the threshold
+(`apm_costs_t::fits_min_score`); with insertions and deletions, the score of an occurrence is the largest score of its
 alignments. An operation that no factor applies to is not allowed.
 
 `apm_score_t::guide_offset` restricts a score to a guide in the pattern: it is the position of the first guide symbol
@@ -404,7 +403,7 @@ bulges. For 20-base guides, a bulge at the first guide position and a DNA bulge 
 the positions of the pattern, and `-score mit` needs `-d hamming`. With a score of insertions and deletions,
 `apm_costs_t::align_with_counters` computes the cheapest valid alignment with a banded dynamic program that stores
 labels of the cost, the counters and the product of the factors in its cells. It reuses the columns of the common prefix of consecutive strings, and the CIGAR is that of the
-cheapest alignment whose score reaches the threshold.
+cheapest alignment with a score of at least the threshold.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -416,8 +415,8 @@ int main()
     // the cost of an insertion or a deletion is 2, the last two symbols of P
     // have no errors, the cost of an occurrence is at most 2
     apm_model_t model;
-    model.costs.push_back(parse_apm_cost_rule("id=2"));
-    model.costs.push_back(parse_apm_cost_rule("sid=inf@-2:"));
+    model.costs.push_back(parse_apm_cost_rule("i,d=2"));
+    model.costs.push_back(parse_apm_cost_rule("s,i,d=inf@-2:"));
     std::string P = "acxda";
     apm_costs_t costs(model, P, "", false, 2, EDIT_DISTANCE,
         index.forward_index().map_int());

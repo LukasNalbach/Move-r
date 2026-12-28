@@ -47,10 +47,6 @@ inline void context_tables::log_data_structures(const std::function<std::string(
     for (uint64_t len = 1; len <= num_levels; len++)
         std::cout << format_number(num_entries(len)) << " patterns of length " << len << std::endl;
 
-    if (single_len != 0) {
-        std::cout << format_number(levels.back().num_entries) << " patterns of length " << single_len << std::endl;
-    }
-
     std::cout << (has_reverse ? "with" : "without") << " the reverse order" << std::endl;
     std::cout << format_size(size_in_bytes()) << " in total" << std::endl;
     if (levels.empty()) return;
@@ -154,46 +150,6 @@ inline void context_tables::log_data_structures(const std::function<std::string(
 
     if (!children[0].empty()) for (uint32_t entry : children[0][0]) log_pattern(log_pattern, 1, entry);
     tree.limits();
-    if (single_len == 0) return;
-
-    // the patterns of the single-length level, decoded from their packed keys (see packed_key)
-    const level_t& single = levels.back();
-    std::vector<pattern_t> single_patterns(std::min<uint64_t>(single.num_entries, max_entries));
-
-    for (uint64_t e = 0; e < single_patterns.size(); e++) {
-        uint64_t key = single.orders[_forward_order].primary_keys.select_1(e + 1);
-        single_patterns[e].resize(single_len);
-
-        for (uint64_t i = single_len; i-- > 0;) {
-            single_patterns[e][i] = key % sigma;
-            key /= sigma;
-        }
-    }
-
-    // returns the entry in reverse order of a pattern of the single-length level
-    auto single_entry_R = [&](const pattern_t& pattern) {
-        if (!has_reverse) return no_entry;
-        const uint64_t key_R = packed_key([&](uint64_t i) { return pattern[single_len - 1 - i]; }, single_len);
-        return lookup<_reverse_order>(key_R);
-    };
-
-    std::cout << std::endl << "patterns of length " << single_len << ":" << std::endl;
-
-    log_limited_table(single.num_entries, max_entries, [&](aligned_table& table, uint64_t num) {
-        table.add_row("pattern:", num, [&](uint64_t e) { return pattern_string(single_patterns[e]); });
-        table.add_row("b:", num, [&](uint64_t e) { return interval<_forward_order>(single_len, uint32_t(e)).first; });
-        table.add_row("e:", num, [&](uint64_t e) { return interval<_forward_order>(single_len, uint32_t(e)).second; });
-
-        if (has_reverse) {
-            table.add_row("b_R:", num, [&](uint64_t e) {
-                return interval<_reverse_order>(single_len, single_entry_R(single_patterns[e])).first; });
-            table.add_row("e_R:", num, [&](uint64_t e) {
-                return interval<_reverse_order>(single_len, single_entry_R(single_patterns[e])).second; });
-        }
-
-        table.add_row("sample:", num, [&](uint64_t e) {
-            return sample_rank(single_len, uint32_t(e)) != no_entry ? "yes" : "no"; });
-    });
 }
 
 inline uint64_t context_tables::size_in_bytes(context_order_t order) const

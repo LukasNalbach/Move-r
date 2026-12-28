@@ -90,14 +90,8 @@ std::string move_rb<support>::context_tables_summary() const
 {
     if (_context_tables.empty()) return "none, one level does not fit into the size limit";
     std::ostringstream out;
-
-    if (_context_tables.single_length() != 0) {
-        out << "lengths 1 to " << _context_tables.max_length() << " and " << _context_tables.single_length();
-    } else {
-        out << "up to length " << _context_tables.max_length();
-    }
-
-    out << ", " << format_ratio(_context_tables.bits_per_pattern()) << " bits/ctx";
+    out << "up to length " << _context_tables.max_length() << ", " << format_ratio(_context_tables.bits_per_pattern())
+        << " bits/ctx";
     return out.str();
 }
 

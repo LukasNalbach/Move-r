@@ -34,12 +34,14 @@
 #define MOVE_R_MOVE_RB_APM_APM_HPP
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gtl/phmap.hpp>
@@ -246,6 +248,30 @@ protected:
 
         return cigars;
     }
+
+    // whether the occurrences of several search contexts are decoded alternately (see phi_strands)
+    static constexpr bool locates_in_strands = requires { requires idx_t::locates_with_phi; };
+
+    /**
+     * @brief locates the occurrences of search contexts
+     * @tparam ctxts_t type of a vector of elements that have a search context
+     * @tparam ctx_fnc_t type of the function ctx_of
+     * @tparam report_fnc_t type of the function report
+     * @param ctxts the elements
+     * @param ctx_of returns the search context of an element
+     * @param report called as report(element, pos) for each occurrence of the search context of each element
+     */
+    template <typename ctxts_t, typename ctx_fnc_t, typename report_fnc_t>
+    void locate_contexts(const ctxts_t& ctxts, ctx_fnc_t ctx_of, report_fnc_t report) const
+    {
+        if constexpr (locates_in_strands) {
+            phi_strands strands(_index.forward_index(), [&](uint64_t i, uint64_t, uint64_t occ, uint64_t&) { report(ctxts[i], occ); });
+            for (uint64_t i = 0; i < ctxts.size(); i++) ctx_of(ctxts[i]).locate_phase().add_to_strands(strands, i);
+            strands.finish();
+        } else {
+            for (const auto& element : ctxts) ctx_of(element).locate_phase().locate([&](uint64_t occ) { report(element, occ); });
+        }
+    }
 };
 
 // ############################# PARTITION #############################
@@ -307,6 +333,9 @@ protected:
     // computes the search context of each part of P from _bounds
     void compute_contexts(const inp_t& P);
 
+    // the largest number of extensions of a context in num_occ
+    static constexpr uint64_t max_count_extensions = 512;
+
 public:
     /**
      * @brief partitions a pattern into p parts of equal length and computes the search context of each part
@@ -362,8 +391,15 @@ public:
     // returns the bounds of the parts ([0..p], part i is P[bounds()[i], bounds()[i + 1]))
     const std::vector<uint64_t>& bounds() const { return _bounds; }
 
-    // returns the number of occurrences of part i, or the largest uint64_t if its context is not computed
-    uint64_t num_occ(uint64_t i) const { return _has_context[i] ? num_occ_of_part(i) : std::numeric_limits<uint64_t>::max(); }
+    /**
+     * @brief returns the number of occurrences of the strings that part i matches: of the part itself, or with free symbols
+     *        of every string that has a free symbol of its position at each position
+     * @param P the pattern
+     * @param i the part
+     * @return the number of occurrences, or that of a prefix of the part (an upper bound) if it takes more than
+     *         max_count_extensions extensions of a context to compute it
+     */
+    uint64_t num_occ(const inp_t& P, uint64_t i) const;
 
     // returns the starting position of part i
     uint64_t beg(uint64_t i) const { return _bounds[i]; }
@@ -402,6 +438,37 @@ inline auto apm_partition<idx_t, query_support>::context_of(const inp_t& P, uint
 
         return ctx;
     }
+}
+
+template <typename idx_t, query_support_t query_support>
+uint64_t apm_partition<idx_t, query_support>::num_occ(const inp_t& P, uint64_t i) const
+{
+    if (_has_context[i]) return num_occ_of_part(i);
+    // the contexts of the strings that the current prefix of the part matches, and those of the next longer prefix
+    std::vector<ctx_t> contexts { ctx_t(_index) };
+    std::vector<ctx_t> next_contexts;
+    uint64_t num_extensions = 0;
+
+    for (uint64_t pos = beg(i); pos < end(i) && !contexts.empty(); pos++) {
+        const uint8_t own_symbol = std::bit_cast<uint8_t>(P[pos]);
+        const std::span<const uint8_t> symbols = is_free(pos) ? _costs->free_symbols(pos) : std::span<const uint8_t>(&own_symbol, 1);
+        num_extensions += contexts.size() * symbols.size();
+        if (num_extensions > max_count_extensions) break;
+        next_contexts.clear();
+
+        for (ctx_t& ctx : contexts) {
+            for (const uint8_t c : symbols) {
+                auto [next_ctx, occurs] = ctx.extend(std::bit_cast<sym_t>(c), RIGHT);
+                if (occurs) next_contexts.emplace_back(std::move(next_ctx));
+            }
+        }
+
+        contexts.swap(next_contexts);
+    }
+
+    uint64_t num_occ = 0;
+    for (const ctx_t& ctx : contexts) num_occ += ctx.num_occ();
+    return num_occ;
 }
 
 template <typename idx_t, query_support_t query_support>

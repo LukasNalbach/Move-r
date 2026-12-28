@@ -142,6 +142,18 @@ public:
 
     // returns the remaining occurrences
     std::vector<uint48_t> locate() requires(supports_multiple_locate);
+
+    /**
+     * @brief adds the interval [b, e] to strands, which report all occurrences (none of them may have been reported before);
+     *        without reports_sa_positions, the reported suffix array positions can be wrong
+     * @tparam strands_t type of strands (a phi_strands over the forward index)
+     * @param strands decodes the intervals of several search contexts alternately
+     * @param tag the tag of the interval
+     * @return whether the interval was added; false only with reports_sa_positions, if the positions are not known
+     */
+    template <typename strands_t>
+    inline bool add_to_strands(strands_t& strands, uint64_t tag) const
+        requires(supports_multiple_locate && !stores_SA_pos);
 };
 
 #include <move_rb/contexts/locate_context.tpp>

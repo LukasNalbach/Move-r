@@ -34,6 +34,8 @@
 #define MOVE_R_CLI_ALIGNMENT_OUTPUT_CLI_HPP
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <limits>
@@ -64,6 +66,88 @@ inline constexpr uint16_t sam_flag_unmapped = 0x4;
 // MAPQ of a PAF record (255: not available)
 inline constexpr uint16_t paf_mapq = 255;
 
+// the largest score of a BED record
+inline constexpr uint64_t bed_max_score = 1000;
+
+// the tags of the SAM, BAM and PAF records (-tags), bits of a mask in the order of alignment_tag_names
+enum alignment_tag_t : uint8_t {
+    TAG_NM = 1,  // the number of errors
+    TAG_AS = 2,  // the negative cost (only with ERR_COST)
+    TAG_SC = 4,  // the score of the alignment (only with a score)
+    TAG_MD = 8,  // the text symbols at the mismatches and deletions (only with a CIGAR, not in PAF)
+    TAG_NH = 16, // the number of occurrences of the read (not in PAF)
+    TAG_HI = 32  // the number of the record among those of the read, starting with 1 (not in PAF)
+};
+
+// the names of the tags
+inline constexpr std::array<std::string_view, 6> alignment_tag_names { "NM", "AS", "sc", "MD", "NH", "HI" };
+
+// the tags that are written without -tags
+inline constexpr uint8_t default_alignment_tags = TAG_NM | TAG_AS | TAG_SC | TAG_MD;
+
+/** @brief the contents of the SAM, BAM and PAF records */
+struct alignment_output_options_t {
+    uint8_t tags = default_alignment_tags; // -tags, a mask of alignment_tag_t
+    bool write_cigar = true; // false <=> -no-cigar
+    bool write_seq = true; // false <=> -no-seq: SEQ and QUAL are not written in the primary record of a read
+    bool best_only = false; // -primary-only: only the primary record of a read is written
+
+    // returns whether a tag is written
+    bool writes(alignment_tag_t tag) const { return (tags & tag) != 0; }
+};
+
+// returns the names of the tags of a mask, separated by commas
+inline std::string alignment_tag_list(uint8_t tags)
+{
+    std::string list;
+
+    for (uint64_t i = 0; i < alignment_tag_names.size(); i++) {
+        if ((tags >> i & 1) == 0) continue;
+        if (!list.empty()) list += ',';
+        list += alignment_tag_names[i];
+    }
+
+    return list;
+}
+
+/**
+ * @brief reads the value of -tags
+ * @param list the names of tags, separated by commas, or none
+ * @return the mask of the tags
+ * @throws usage_error if one of the names is not the name of a tag
+ */
+inline uint8_t parse_alignment_tags(const std::string& list)
+{
+    if (list == "none") return 0;
+    uint8_t tags = 0;
+
+    for (uint64_t start = 0; start <= list.size();) {
+        const uint64_t end = std::min(list.find(',', start), list.size());
+        const auto name = std::ranges::find(alignment_tag_names, std::string_view(list).substr(start, end - start));
+        if (name == alignment_tag_names.end()) throw usage_error("-tags expects tags of the list "
+            + alignment_tag_list(std::numeric_limits<uint8_t>::max()) + ", separated by commas, or none");
+        tags |= uint8_t(1 << (name - alignment_tag_names.begin()));
+        start = end + 1;
+    }
+
+    return tags;
+}
+
+// what err() of an occurrence is (see aprx_occ_t)
+enum occurrence_err_t : uint8_t {
+    ERR_NUM_ERRORS, // its number of errors
+    ERR_COST,       // its cost by the rules of the error model (see apm_model_t::has_costs)
+    ERR_SCORE_COST  // the cost of its score in the search (see apm_model_t::has_score_costs)
+};
+
+// returns the number of errors of an alignment
+inline uint64_t num_errors(const cigar_t<uint8_t>& cigar)
+{
+    uint64_t errors = 0;
+    for (const cigar_run_t<uint8_t>& run : cigar) if (run.op != cigar_op_t::MATCH) errors += run.len;
+    return errors;
+}
+
 /**
  * @brief the occurrences of a read on one strand and their CIGARs
  * @tparam cm whether the occurrences have a CIGAR
@@ -74,45 +158,87 @@ struct strand_occurrences_t {
     /* the alignments of the occurrences: [0..c-1] the CIGARs of the c distinct alignments; occurrences[i].cig_idx is
        an index into it (only with cm == CIGAR) */
     std::vector<cigar_t<uint8_t>> cigars;
+    std::vector<float> scores; // with a score: [0..c-1] the scores of the alignments, else empty
+    occurrence_err_t err_kind = ERR_NUM_ERRORS; // what err() of the occurrences is (other kinds only with cm == CIGAR)
 
-    // removes the occurrences and the CIGARs
+    // removes the occurrences and their alignments
     void clear()
     {
         occurrences.clear();
         cigars.clear();
+        scores.clear();
+    }
+
+    // returns the alignment of an occurrence (nullptr: not known)
+    const cigar_t<uint8_t>* cigar_of(const aprx_occ_t<cm>& occ) const
+    {
+        if constexpr (cm == CIGAR) return &cigars[occ.cig_idx];
+        else return nullptr;
+    }
+
+    // returns the score of an occurrence (only with a score)
+    float score_of(const aprx_occ_t<cm>& occ) const
+    {
+        if constexpr (cm == CIGAR) return scores[occ.cig_idx];
+        else return 0;
+    }
+
+    // returns the number of errors of an occurrence
+    uint64_t num_errors_of(const aprx_occ_t<cm>& occ) const
+    {
+        const cigar_t<uint8_t>* cigar = cigar_of(occ);
+        return err_kind == ERR_NUM_ERRORS || cigar == nullptr ? uint64_t(occ.err()) : num_errors(*cigar);
     }
 };
 
 /**
- * @brief writes the SAM record of an occurrence of a read
+ * @brief writes the tags NM, AS and sc of an occurrence (see alignment_tag_t)
+ * @tparam cm whether the occurrence has a CIGAR
+ * @param out the output
+ * @param occ the occurrence
+ * @param strand the occurrences of the read on the strand of occ
+ * @param options the contents of the records
+ */
+template <cigar_mode_t cm>
+void append_alignment_tags(string_appender& out, const aprx_occ_t<cm>& occ, const strand_occurrences_t<cm>& strand,
+    const alignment_output_options_t& options)
+{
+    if (options.writes(TAG_NM)) out << "\tNM:i:" << strand.num_errors_of(occ);
+    if (options.writes(TAG_AS) && strand.err_kind == ERR_COST) out << "\tAS:i:" << -int64_t(occ.err());
+    if (options.writes(TAG_SC) && !strand.scores.empty()) out << "\tsc:f:" << strand.score_of(occ);
+}
+
+/**
+ * @brief writes the SAM record of an occurrence of a read without its line break and without the tags NH and HI
  * @tparam cm whether the occurrence has a CIGAR (else the CIGAR and the tag MD are not written)
  * @param sam the output
  * @param sequences the sequences of the text
  * @param last_sequence index of the sequence of the previous occurrence (sequence_index searches from it)
  * @param qname the name of the read
  * @param occ the occurrence (it lies within one sequence: the search does not cross a separator)
- * @param cigars the CIGARs occ.cig_idx refers to
+ * @param strand the occurrences of the read on the strand of occ
  * @param reverse whether the occurrence is one of the reverse complement of the read (sam_flag_reverse)
  * @param primary whether the record is the primary record of the read (else sam_flag_secondary)
  * @param mapq the mapping quality
- * @param seq the read as it was searched (forward strand or reverse complement); SEQ, only written with write_seq
- * @param qual the qualities of the read on the forward strand (empty: none); QUAL, reversed for the reverse strand
- * @param write_seq whether SEQ and QUAL are written (only for the primary record)
+ * @param seq the read as it was searched (forward strand or reverse complement), SEQ of the primary record
+ * @param qual the qualities of the read on the forward strand (empty: none), QUAL of the primary record
+ * @param options the contents of the record
  */
 template <cigar_mode_t cm>
 void write_sam_record(string_appender& sam, const fasta_sequence_data& sequences, uint64_t& last_sequence,
-    const std::string& qname, const aprx_occ_t<cm>& occ, const std::vector<cigar_t<uint8_t>>& cigars, bool reverse,
-    bool primary, uint16_t mapq, const std::string& seq, const std::string& qual, bool write_seq)
+    const std::string& qname, const aprx_occ_t<cm>& occ, const strand_occurrences_t<cm>& strand, bool reverse,
+    bool primary, uint16_t mapq, const std::string& seq, const std::string& qual, const alignment_output_options_t& options)
 {
     const uint64_t seq_idx = sequences.sequence_index(occ.pos(), last_sequence);
     const uint64_t pos_in_sequence = occ.pos() - sequences.sequence_start(seq_idx);
     const uint16_t flag = (primary ? 0 : sam_flag_secondary) | (reverse ? sam_flag_reverse : 0);
+    const cigar_t<uint8_t>* cigar = options.write_cigar ? strand.cigar_of(occ) : nullptr;
     sam << qname << '\t' << flag << '\t' << sequences.sequence_name(seq_idx) << '\t' << (pos_in_sequence + 1) << '\t' << mapq << '\t';
-    if constexpr (cm == CIGAR) append_cigar(sam, cigars[occ.cig_idx]);
+    if (cigar != nullptr) append_cigar(sam, *cigar);
     else sam << '*';
     sam << "\t*\t0\t0\t";
 
-    if (primary && write_seq) {
+    if (primary && options.write_seq) {
         sam << seq << '\t';
         if (qual.empty()) sam << '*';
         else if (reverse) for (auto it = qual.rbegin(); it != qual.rend(); ++it) sam << *it;
@@ -121,21 +247,51 @@ void write_sam_record(string_appender& sam, const fasta_sequence_data& sequences
         sam << "*\t*";
     }
 
-    // NM: the number of errors of the alignment, MD: the symbols of the text at the mismatches and deletions
-    sam << "\tNM:i:" << occ.err();
+    append_alignment_tags<cm>(sam, occ, strand, options);
 
-    if constexpr (cm == CIGAR) {
+    if (options.writes(TAG_MD) && cigar != nullptr) {
         sam << "\tMD:Z:";
-        append_md(sam, cigars[occ.cig_idx]);
+        append_md(sam, *cigar);
     }
-
-    sam << '\n';
 }
 
 /**
- * @brief writes the SAM records of a read: the first occurrence with the fewest errors (forward strand first) as
- *        primary record, the others as secondary records, or one unmapped record if it has no occurrence; MAPQ =
- *        unique_mapq if exactly one occurrence has the fewest errors, else 0
+ * @brief calls write(occ, strand, reverse, primary, mapq) for the occurrences of a read in the order of their SAM (or BAM)
+ *        records: the occurrences of the forward strand, then those of the reverse strand; the first occurrence with the
+ *        fewest errors has the primary record, whose MAPQ is unique_mapq if exactly one occurrence has the fewest errors,
+ *        else 0; the others have secondary records with MAPQ 0
+ * @tparam cm whether the occurrences have a CIGAR
+ * @tparam write_fnc_t type of write
+ * @param fwd the occurrences of the read
+ * @param rc the occurrences of its reverse complement
+ * @param best_only whether write is only called for the primary record (-primary-only)
+ * @param write writes a record; strand is fwd or rc, and reverse <=> strand is rc
+ */
+template <cigar_mode_t cm, typename write_fnc_t>
+void for_each_sam_record(const strand_occurrences_t<cm>& fwd, const strand_occurrences_t<cm>& rc, bool best_only, write_fnc_t write)
+{
+    uint64_t min_errors = std::numeric_limits<uint64_t>::max();
+    for (const auto& occ : fwd.occurrences) min_errors = std::min<uint64_t>(min_errors, occ.err());
+    for (const auto& occ : rc.occurrences) min_errors = std::min<uint64_t>(min_errors, occ.err());
+    uint64_t num_min_errors = 0;
+    for (const auto& occ : fwd.occurrences) num_min_errors += occ.err() == min_errors;
+    for (const auto& occ : rc.occurrences) num_min_errors += occ.err() == min_errors;
+    const uint16_t primary_mapq = num_min_errors == 1 ? unique_mapq : 0;
+    bool primary_written = false;
+
+    for (const strand_occurrences_t<cm>* strand : { &fwd, &rc }) {
+        for (const auto& occ : strand->occurrences) {
+            if (best_only && primary_written) return;
+            const bool primary = !primary_written && occ.err() == min_errors;
+            if (best_only && !primary) continue;
+            primary_written |= primary;
+            write(occ, *strand, strand == &rc, primary, primary ? primary_mapq : uint16_t{0});
+        }
+    }
+}
+
+/**
+ * @brief writes the SAM records of a read (see for_each_sam_record), or one unmapped record if it has no occurrence
  * @tparam cm whether the occurrences have a CIGAR
  * @param sam the output
  * @param sequences the sequences of the text
@@ -146,49 +302,35 @@ void write_sam_record(string_appender& sam, const fasta_sequence_data& sequences
  * @param qual the qualities of the read (empty: none)
  * @param fwd the occurrences of the read
  * @param rc the occurrences of its reverse complement
- * @param write_seq whether SEQ and QUAL are written in the primary record (-sam-seq)
- * @param best_only whether only the primary record is written (-primary-only)
+ * @param options the contents of the records
  */
 template <cigar_mode_t cm>
 void write_sam_records(string_appender& sam, const fasta_sequence_data& sequences, uint64_t& last_sequence,
     const std::string& qname, const std::string& seq, const std::string& rc_seq, const std::string& qual,
-    const strand_occurrences_t<cm>& fwd, const strand_occurrences_t<cm>& rc, bool write_seq, bool best_only)
+    const strand_occurrences_t<cm>& fwd, const strand_occurrences_t<cm>& rc, const alignment_output_options_t& options)
 {
     if (fwd.occurrences.empty() && rc.occurrences.empty()) {
         sam << qname << '\t' << sam_flag_unmapped << "\t*\t0\t0\t*\t*\t0\t0\t"
-            << (write_seq ? seq : std::string("*")) << '\t'
-            << (write_seq && !qual.empty() ? qual : std::string("*")) << '\n';
+            << (options.write_seq ? seq : std::string("*")) << '\t'
+            << (options.write_seq && !qual.empty() ? qual : std::string("*")) << '\n';
         return;
     }
 
-    uint64_t min_errors = std::numeric_limits<uint64_t>::max();
-    for (const auto& occ : fwd.occurrences) min_errors = std::min<uint64_t>(min_errors, occ.err());
-    for (const auto& occ : rc.occurrences) min_errors = std::min<uint64_t>(min_errors, occ.err());
-    uint64_t num_min_errors = 0;
-    for (const auto& occ : fwd.occurrences) num_min_errors += occ.err() == min_errors;
-    for (const auto& occ : rc.occurrences) num_min_errors += occ.err() == min_errors;
-    const uint16_t primary_mapq = num_min_errors == 1 ? unique_mapq : 0;
-    bool primary_written = false;
+    uint64_t num_records = 0; // the number of records of the read that have been written
 
-    // writes the records of the occurrences of one strand
-    auto write_strand = [&](const strand_occurrences_t<cm>& strand, bool reverse, const std::string& strand_seq) {
-        for (const auto& occ : strand.occurrences) {
-            if (best_only && primary_written) return;
-            const bool primary = !primary_written && occ.err() == min_errors;
-            if (best_only && !primary) continue;
-            primary_written |= primary;
-            write_sam_record<cm>(sam, sequences, last_sequence, qname, occ, strand.cigars, reverse, primary,
-                primary ? primary_mapq : 0, strand_seq, qual, write_seq);
-        }
-    };
-
-    write_strand(fwd, false, seq);
-    write_strand(rc, true, rc_seq);
+    for_each_sam_record<cm>(fwd, rc, options.best_only,
+        [&](const aprx_occ_t<cm>& occ, const strand_occurrences_t<cm>& strand, bool reverse, bool primary, uint16_t mapq) {
+            write_sam_record<cm>(sam, sequences, last_sequence, qname, occ, strand, reverse, primary, mapq,
+                reverse ? rc_seq : seq, qual, options);
+            if (options.writes(TAG_NH)) sam << "\tNH:i:" << fwd.occurrences.size() + rc.occurrences.size();
+            if (options.writes(TAG_HI)) sam << "\tHI:i:" << ++num_records;
+            sam << '\n';
+        });
 }
 
 /**
  * @brief writes one PAF record per occurrence of a read on one strand; columns: qname, qlen, 0, qlen, strand, tname,
- *        tlen, tstart, tend, matches, block length, paf_mapq, NM and (with a CIGAR) cg
+ *        tlen, tstart, tend, matches, block length, paf_mapq, the tags of append_alignment_tags and (with a CIGAR) cg
  * @tparam cm whether the occurrences have a CIGAR (else the matches are the length minus the errors)
  * @param paf the output
  * @param sequences the sequences of the text
@@ -197,19 +339,22 @@ void write_sam_records(string_appender& sam, const fasta_sequence_data& sequence
  * @param read_length the length of the read
  * @param strand the occurrences
  * @param reverse whether the occurrences are those of the reverse complement of the read
+ * @param options the contents of the records
  */
 template <cigar_mode_t cm>
 void write_paf_records(string_appender& paf, const fasta_sequence_data& sequences, uint64_t& last_sequence,
-    const std::string& qname, uint64_t read_length, const strand_occurrences_t<cm>& strand, bool reverse)
+    const std::string& qname, uint64_t read_length, const strand_occurrences_t<cm>& strand, bool reverse,
+    const alignment_output_options_t& options)
 {
     for (const auto& occ : strand.occurrences) {
         const uint64_t seq_idx = sequences.sequence_index(occ.pos(), last_sequence);
         const uint64_t pos_in_sequence = occ.pos() - sequences.sequence_start(seq_idx);
         uint64_t matches = 0; // the number of matching symbols
         uint64_t block_length = 0; // the number of columns of the alignment
+        const cigar_t<uint8_t>* cigar = strand.cigar_of(occ);
 
-        if constexpr (cm == CIGAR) {
-            for (const cigar_run_t<uint8_t>& run : strand.cigars[occ.cig_idx]) {
+        if (cigar != nullptr) {
+            for (const cigar_run_t<uint8_t>& run : *cigar) {
                 block_length += run.len;
                 if (run.op == cigar_op_t::MATCH) matches += run.len;
             }
@@ -221,11 +366,12 @@ void write_paf_records(string_appender& paf, const fasta_sequence_data& sequence
         paf << qname << '\t' << read_length << "\t0\t" << read_length << '\t' << (reverse ? '-' : '+') << '\t'
             << sequences.sequence_name(seq_idx) << '\t' << sequences.sequence_length(seq_idx) << '\t'
             << pos_in_sequence << '\t' << (pos_in_sequence + occ.len()) << '\t' << matches << '\t' << block_length
-            << '\t' << paf_mapq << "\tNM:i:" << occ.err();
+            << '\t' << paf_mapq;
+        append_alignment_tags<cm>(paf, occ, strand, options);
 
-        if constexpr (cm == CIGAR) {
+        if (options.write_cigar && cigar != nullptr) {
             paf << "\tcg:Z:";
-            append_cigar(paf, strand.cigars[occ.cig_idx]);
+            append_cigar(paf, *cigar);
         }
 
         paf << '\n';
@@ -234,7 +380,7 @@ void write_paf_records(string_appender& paf, const fasta_sequence_data& sequence
 
 /**
  * @brief writes the BED record of an occurrence: the name of its sequence, its 0-based half-open interval in the
- *        sequence, the name of the read, the score 0 and the strand
+ *        sequence, the name of the read, the score and the strand
  * @param bed the output
  * @param sequences the sequences of the text
  * @param last_sequence index of the sequence of the previous occurrence (sequence_index searches from it)
@@ -242,18 +388,20 @@ void write_paf_records(string_appender& paf, const fasta_sequence_data& sequence
  * @param pos the position of the occurrence in the text
  * @param len the length of the occurrence in the text
  * @param reverse whether the occurrence is one of the reverse complement of the read (strand -)
+ * @param score the score, at most bed_max_score
  */
 inline void write_bed_record(string_appender& bed, const fasta_sequence_data& sequences, uint64_t& last_sequence,
-    const std::string& qname, uint64_t pos, uint64_t len, bool reverse)
+    const std::string& qname, uint64_t pos, uint64_t len, bool reverse, uint64_t score = 0)
 {
     const uint64_t seq_idx = sequences.sequence_index(pos, last_sequence);
     const uint64_t pos_in_sequence = pos - sequences.sequence_start(seq_idx);
     bed << sequences.sequence_name(seq_idx) << '\t' << pos_in_sequence << '\t' << (pos_in_sequence + len) << '\t'
-        << qname << "\t0\t" << (reverse ? '-' : '+') << '\n';
+        << qname << '\t' << score << '\t' << (reverse ? '-' : '+') << '\n';
 }
 
 /**
- * @brief writes the BED records of the occurrences of a read on one strand (see write_bed_record)
+ * @brief writes the BED records of the occurrences of a read on one strand (see write_bed_record); the score of a record
+ *        is that of the occurrence times bed_max_score, rounded, without a score 0
  * @tparam cm whether the occurrences have a CIGAR
  * @param bed the output
  * @param sequences the sequences of the text
@@ -266,7 +414,10 @@ template <cigar_mode_t cm>
 void write_bed_records(string_appender& bed, const fasta_sequence_data& sequences, uint64_t& last_sequence,
     const std::string& qname, const strand_occurrences_t<cm>& strand, bool reverse)
 {
-    for (const auto& occ : strand.occurrences) write_bed_record(bed, sequences, last_sequence, qname, occ.pos(), occ.len(), reverse);
+    for (const auto& occ : strand.occurrences) {
+        const uint64_t score = strand.scores.empty() ? 0 : uint64_t(std::lround(strand.score_of(occ) * bed_max_score));
+        write_bed_record(bed, sequences, last_sequence, qname, occ.pos(), occ.len(), reverse, score);
+    }
 }
 
 // ############################# STRINGS #############################
@@ -274,7 +425,7 @@ void write_bed_records(string_appender& bed, const fasta_sequence_data& sequence
 // the occurrences of a read on one strand that have the same alignment (see write_string_records)
 struct string_group_t {
     uint32_t cigar_idx = 0; // the index of its CIGAR in strand_occurrences_t::cigars
-    uint64_t errors = 0; // the number of errors (with an error model, the cost) of the occurrences
+    uint64_t errors = 0; // the number of errors (with ERR_COST, the cost) of the occurrences
     uint64_t occurrences = 0; // the number of occurrences
     uint64_t sequences = 0; // the number of sequences that contain an occurrence
     uint64_t last_sequence = 0; // the index of the sequence of the last occurrence
@@ -314,10 +465,10 @@ inline void append_text_string(string_appender& out, std::string_view read, cons
 /**
  * @brief writes one line per alignment of a read on one strand; the occurrences with the same CIGAR (including the
  *        symbols of its mismatches and deletions) share a line. Columns: qname, strand, the text string (at a position
- *        that matches through a class, the read symbol), the number of errors (with an error model, the cost), CIGAR,
- *        the number of occurrences, the number of sequences that contain one and, with list_sequences, the names of
- *        these sequences separated by commas. The lines are ordered by the number of errors, then by decreasing
- *        number of occurrences.
+ *        that matches through a class, the read symbol), the number of errors (with ERR_COST, the cost), CIGAR,
+ *        the number of occurrences, the number of sequences that contain one, with a score the score of the alignment
+ *        and, with list_sequences, the names of these sequences separated by commas. The lines are ordered by the
+ *        number of errors, then by decreasing number of occurrences.
  * @param out the output
  * @param sequences the sequences of the text
  * @param last_sequence index of the sequence of the previous occurrence (sequence_index searches from it)
@@ -354,7 +505,7 @@ inline void write_string_records(string_appender& out, const fasta_sequence_data
     for (const aprx_occ_t<CIGAR>& occ : strand.occurrences) {
         string_group_t& group = buf.groups[buf.group_of_cigar[occ.cig_idx]];
         const uint64_t seq_idx = sequences.sequence_index(occ.pos(), last_sequence);
-        group.errors = occ.err();
+        if (group.occurrences == 0) group.errors = strand.err_kind == ERR_COST ? uint64_t(occ.err()) : strand.num_errors_of(occ);
         group.occurrences++;
         if (group.sequences != 0 && group.last_sequence == seq_idx) continue;
         group.sequences++;
@@ -380,6 +531,7 @@ inline void write_string_records(string_appender& out, const fasta_sequence_data
         out << '\t' << group.errors << '\t';
         append_cigar(out, cigar);
         out << '\t' << group.occurrences << '\t' << group.sequences;
+        if (!strand.scores.empty()) out << '\t' << strand.scores[group.cigar_idx];
         if (list_sequences) out << '\t' << group.names;
         out << '\n';
     }

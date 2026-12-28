@@ -27,10 +27,12 @@
 /**
  * @file test-move-rb.cpp
  * @brief fuzz tests of move_rb: one index per iteration, checked with every operation it supports (see
- *        build_and_verify_move_rb; the instantiations are compiled in tests/test-move-rb-instantiations.cpp)
+ *        build_and_verify_move_rb; the instantiations are compiled in tests/test-move-rb-instantiations.cpp), and of
+ *        the BAM output of move-rb locate
  */
 
 #include "test-move-rb-common.hpp"
+#include "test-bam-output.hpp"
 
 // TEST(test_move_rb, large_inputs): the number of inputs, two per support
 inline constexpr uint64_t num_large_inputs = 2 * num_supports;
@@ -71,4 +73,14 @@ TEST(test_move_rb, large_inputs)
             case 3: cycle_input_types<_locate_one>(i, n, n); break;
         }
     } } }, fuzz_iterations(num_large_inputs), nullptr, 0);
+}
+
+// the BAM output of random occurrences with and without CIGARs, compared with their SAM output, and the compression of records
+TEST(test_move_rb, bam_output)
+{
+    run_fuzz("move-rb", { { "bam-output", [](uint64_t i) {
+        if (i % 2 == 0) verify_bam_output<CIGAR>(gen);
+        else verify_bam_output<NO_CIGAR>(gen);
+        verify_record_deflater(gen);
+    } } });
 }

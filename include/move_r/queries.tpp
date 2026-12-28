@@ -57,9 +57,10 @@ inline void move_r<support>::init_phi_inv_at_run_start(uint64_t x, uint64_t& s, 
             return;
         }
 
-        // else, find s_ with a binary search over the starting positions of the input intervals of M_Phi_inv
+        // else, find s_ with a search over the starting positions of the input intervals of M_Phi_inv
         s = SA_run_start(x);
-        s_ = bin_search_max_leq(s, 0, r__ - 1, [&](uint64_t y) { return M_Phi_inv().p(y); });
+        if constexpr (is_bidirectional) s_ = M_Phi_inv().input_interval_at(s);
+        else s_ = bin_search_max_leq(s, 0, r__ - 1, [&](uint64_t y) { return M_Phi_inv().p(y); });
     }
 }
 
@@ -75,6 +76,29 @@ inline void move_r<support>::init_phi_inv(const backward_search_state_t& bs, uin
     // exponential search to the left
     if (bs.b < bs.e && s < M_Phi_inv().p(s_)) {
         s_ = exp_search_max_leq<LEFT>(s, 0, s_, [&](uint64_t x) { return M_Phi_inv().p(x); });
+    }
+}
+
+template <move_r_support support>
+template <typename report_fnc_t>
+void move_r<support>::report_with_phi_inv(uint64_t i, uint64_t s, uint64_t s_, uint64_t e, uint64_t b_, uint64_t e_,
+    report_fnc_t& report) const requires(has_locate_move)
+{
+    phi_strands strands(*this, [&](uint64_t, uint64_t j, uint64_t value, uint64_t&) { report(j, value); });
+
+    auto mlf_interval = [&](uint64_t j) {
+        return bin_search_max_leq(j, b_, e_, [&](uint64_t x) { return M_LF().p(x); });
+    };
+
+    if (strands.add_interval(0, i, e, mlf_interval, {{ s, s_ }})) {
+        strands.finish();
+        return;
+    }
+
+    while (i < e) {
+        M_Phi_inv().move(s, s_);
+        i++;
+        report(i, s);
     }
 }
 
@@ -249,11 +273,8 @@ void move_r<support>::query_context_t::locate(report_fnc_t report) requires(supp
         }
 
         // compute the remaining occurrences SA(b,e]
-        while (phi.i <= bs.e) {
-            idx->M_Phi_inv().move(phi.s, phi.s_);
-            report(phi.i, phi.s);
-            phi.i++;
-        }
+        if (phi.i <= bs.e) idx->report_with_phi_inv(phi.i - 1, phi.s, phi.s_, bs.e, bs.b_, bs.e_, report);
+        phi.i = bs.e + 1;
     }
 }
 
@@ -412,16 +433,7 @@ void move_r<support>::locate(move_r_pattern_view<sym_t> P, report_fnc_t report) 
         uint64_t s, s_;
         init_phi_inv(bs, s, s_);
         report(b, s);
-
-        if (b < e) {
-            uint64_t i = b + 1;
-
-            while (i <= e) {
-                M_Phi_inv().move(s, s_);
-                report(i, s);
-                i++;
-            }
-        }
+        if (b < e) report_with_phi_inv(b, s, s_, e, b_, e_, report);
     }
 }
 
@@ -525,11 +537,13 @@ void move_r<support>::revert_strands(uint64_t num_pieces, uint64_t num_threads, 
         while (active > 0) {
             for (uint64_t t = 0; t < active;) {
                 revert_strand& s = strands[t];
+                if constexpr (mlf_enc == ELIAS_FANO) _M_LF.finish_move_offset(s.d, s.x);
                 report(s.w, s.j, unmap_symbol(L_(s.x)));
 
                 if (s.j > s.first) {
                     s.j--;
-                    LF_step(s.d, s.x);
+                    if constexpr (mlf_enc == ELIAS_FANO) _M_LF.start_move(s.d, s.x);
+                    else _M_LF.move(s.d, s.x);
                 } else if (!take_piece(s)) {
                     std::swap(s, strands[--active]);
                     continue;
@@ -683,25 +697,29 @@ void move_r<support>::SA_range_in_pieces(report_fnc_t report, retrieve_params pa
     starts.push_back(r + 1);
 
     if constexpr (has_locate_move) {
-        // a piece decoded with Phi_inv-steps: s = SA[i], and s_ is the input interval of M_Phi_inv containing s
+        // a piece decoded with Phi_inv-steps, which are started one turn before they are finished (see
+        // move_data_structure::start_move)
         struct strand_t {
             uint64_t i; // the position of the next value to report
             uint64_t e; // the last position of the piece
-            uint64_t s;
-            uint64_t s_;
+            uint64_t o; // SA[i] = p(x) + o in M_Phi_inv, where o can be too large for x
+            uint64_t x;
             uint64_t w; // the strand slot
         };
 
         run_strands<strand_t>(num_pieces, p, num_strands, [&](uint64_t k, strand_t& st) {
-            init_phi_inv_at_run_start(runs[k], st.s, st.s_);
+            uint64_t s;
+            init_phi_inv_at_run_start(runs[k], s, st.x);
             st.e = starts[k + 1] - 1;
 
             // only the first piece can start after the start of its BWT run
-            for (st.i = M_LF().p(runs[k]); st.i < starts[k]; st.i++) M_Phi_inv().move(st.s, st.s_);
+            for (st.i = M_LF().p(runs[k]); st.i < starts[k]; st.i++) M_Phi_inv().move(s, st.x);
+
+            st.o = s - M_Phi_inv().p(st.x);
         }, [&](strand_t& st) {
-            report(st.w, st.i, st.s);
+            report(st.w, st.i, M_Phi_inv().finish_move(st.o, st.x));
             if (st.i == st.e) return false;
-            M_Phi_inv().move(st.s, st.s_);
+            M_Phi_inv().start_move(st.o, st.x);
             st.i++;
             return true;
         });

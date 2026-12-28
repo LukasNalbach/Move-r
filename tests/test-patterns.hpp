@@ -551,8 +551,9 @@ inline constexpr std::string_view model_syntax_symbols = ",@/";
 inline constexpr std::string_view model_rule_characters = "sido=@/,:-0123456789inf";
 
 // the letters of the operations in the rules of an error model, with their operations (see parse_apm_cost_rule)
-inline constexpr std::array<std::pair<char, apm_op_t>, 4> model_op_letters {
-    std::pair { 's', APM_SUB }, std::pair { 'i', APM_INS }, std::pair { 'd', APM_DEL }, std::pair { 'o', APM_OPEN } };
+inline constexpr std::array<std::pair<std::string_view, apm_op_t>, 6> model_op_letters {
+    std::pair { "s", APM_SUB }, std::pair { "i", APM_INS }, std::pair { "d", APM_DEL }, std::pair { "o", APM_OPEN },
+    std::pair { "oi", APM_OPEN_INS }, std::pair { "od", APM_OPEN_DEL } };
 
 /**
  * @brief a range of positions of P in the form of a rule of an error model (see parse_apm_range): the whole pattern
@@ -604,8 +605,8 @@ struct model_rule_t {
     uint8_t ops = 0; // the operations of a cost rule or a counter (a mask of apm_op_t)
     uint64_t value = 0; // the cost of a cost rule (apm_forbidden: inf) or the bound of a counter
     model_range_t range {};
-    std::string from {}; // the symbols of P of a cost rule or a class
-    std::string to {}; // the text symbols of a cost rule or a class
+    std::string from {}; // the symbols of P of a cost rule, a counter or a class
+    std::string to {}; // the text symbols of a cost rule, a counter or a class
 
     // returns the option of the rule
     std::string option() const { return kind == _cost ? "-cost" : (kind == _counter ? "-max-ops" : "-match"); }
@@ -616,15 +617,23 @@ struct model_rule_t {
         const std::string at = range.form == model_range_t::_whole ? "" : "@" + range.text();
         if (kind == _class) return from + "," + to + at;
         std::string letters;
-        for (auto [letter, op] : model_op_letters) if (ops & op) letters += letter;
-        const std::string symbols = kind == _cost && (!from.empty() || !to.empty()) ? "/" + from + "," + to : "";
+        // o stands for both openings, oi and od for one of them
+        const bool both_openings = (ops & APM_OPEN) == APM_OPEN;
+
+        for (auto [letter, op] : model_op_letters) {
+            if ((ops & op) != op || (both_openings && (letter == "oi" || letter == "od"))) continue;
+            if (!letters.empty()) letters += ',';
+            letters += letter;
+        }
+
+        const std::string symbols = kind != _class && (!from.empty() || !to.empty()) ? "/" + from + "," + to : "";
         return letters + "=" + (value == apm_forbidden ? std::string("inf") : std::to_string(value)) + at + symbols;
     }
 
     // returns whether the rule has symbols for operations that do not allow them (see apm_costs_t::compile)
     bool has_disallowed_symbols() const
     {
-        return kind == _cost && ((!to.empty() && (ops & ~APM_SUB)) || (!from.empty() && (ops & (APM_DEL | APM_OPEN))));
+        return kind != _class && ((!to.empty() && (ops & (APM_INS | APM_OPEN_INS))) || (!from.empty() && (ops & (APM_DEL | APM_OPEN_DEL))));
     }
 };
 
@@ -778,11 +787,14 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
                 // an insertion and a deletion cost at least 1
                 const uint64_t min_cost = rule.ops & (APM_INS | APM_DEL) ? 1 : 0;
                 rule.value = gen() % forbidden_rule_inverse_probability == 0 ? apm_forbidden : uniform(min_cost, max_model_cost);
-                const bool any_symbols = gen() % invalid_symbols_inverse_probability == 0;
-                if (any_symbols || !(rule.ops & (APM_DEL | APM_OPEN))) rule.from = random_symbol_set(symbols, true, gen);
-                if (any_symbols || rule.ops == APM_SUB) rule.to = random_symbol_set(symbols, true, gen);
             } else if (rule.kind == model_rule_t::_counter) {
                 rule.value = uniform(0, max_counter);
+            }
+
+            if (rule.kind != model_rule_t::_class) {
+                const bool any_symbols = gen() % invalid_symbols_inverse_probability == 0;
+                if (any_symbols || !(rule.ops & (APM_DEL | APM_OPEN_DEL))) rule.from = random_symbol_set(symbols, true, gen);
+                if (any_symbols || !(rule.ops & (APM_INS | APM_OPEN_INS))) rule.to = random_symbol_set(symbols, true, gen);
             } else {
                 rule.from = random_symbol_set(symbols, true, gen);
                 rule.to = random_symbol_set(symbols, false, gen);
@@ -918,8 +930,9 @@ inline std::string randomly_changed_value(std::string value, gen_t& gen)
 inline bool is_valid_model_value(const std::string& option, const std::string& value)
 {
     static const std::string range = "(-?[0-9]+|(-?[0-9]+)?:(-?[0-9]+)?)";
-    static const std::regex cost_rule("([sido]+)=(inf|[0-9]+)(@" + range + ")?(/[^,]*,[\\s\\S]*)?");
-    static const std::regex counter("([sido]+)=(inf|[0-9]+)(@" + range + ")?");
+    static const std::string ops = "(?:s|i|d|o|oi|od)(?:,(?:s|i|d|o|oi|od))*";
+    static const std::regex cost_rule("(" + ops + ")=(inf|[0-9]+)(@" + range + ")?(/[^,]*,[\\s\\S]*)?");
+    static const std::regex counter("(" + ops + ")=(inf|[0-9]+)(@" + range + ")?(/[^,]*,[\\s\\S]*)?");
     static const std::regex symbol_class("[^,@]*,[^@]*(@" + range + ")?");
     static const std::regex tau("auto|inf|[0-9]+");
 

@@ -244,7 +244,7 @@ void run_docs_queries(const document_structures& docs, uint64_t n, const docs_qu
                     // the documents are written in increasing order (with -top, by their frequencies)
                     if (report == docs_report_t::list || report == docs_report_t::frequencies)
                         std::sort(found.begin(), found.end());
-                    string_appender out(chunk.out(j));
+                    string_appender out(chunk.unordered_out());
                     out << pattern.name << '\t' << occ << '\t' << num << '\t';
 
                     if (report != docs_report_t::count) {
@@ -256,7 +256,7 @@ void run_docs_queries(const document_structures& docs, uint64_t n, const docs_qu
                     }
 
                     out << '\n';
-                    chunk.write(j);
+                    chunk.end_unordered_out();
                 }
             }
         });

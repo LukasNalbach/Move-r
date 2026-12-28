@@ -250,11 +250,16 @@ inline void verify_edit_occurrences(std::vector<aprx_occ_t<>> occ, const std::ve
  *        reference of apm_costs_t; a text symbol is a byte
  */
 struct naive_model_costs {
-    // the operations an unbounded counter counts: [0..m-1] at the positions of P, [0..m] at the boundaries
+    /* the operations an unbounded counter counts: [0..m-1] at the positions of P, [0..m] at the boundaries, and of
+       the substitutions, deletions and openings of gaps of deletions only those of a text symbol in to */
     struct counter_t {
         uint64_t bound = 0;
         std::vector<bool> sub, ins, ins_open; // [0..m-1]
         std::vector<bool> del, del_open; // [0..m]
+        std::string to; // empty: every text symbol
+
+        // returns whether the counter counts an operation with the text symbol c (if it counts the operation at all)
+        bool counts(uint8_t c) const { return to.empty() || to.find(char(c)) != std::string::npos; }
     };
 
     uint64_t m = 0; // m = |P|
@@ -269,10 +274,19 @@ struct naive_model_costs {
     /* [0..m][0..255] if not empty, del_of_symbol[b][c] is the cost of deleting the text symbol c at boundary b in place
        of del[b] (with a score of the deletions, see naive_score_t) */
     std::vector<std::array<uint16_t, num_byte_values>> del_of_symbol;
+    /* [0..m][0..255] if not empty, del_open_of_symbol[b][c] is the cost of opening a gap of deletions at boundary b
+       whose first deleted symbol is c, in place of del_open[b] */
+    std::vector<std::array<uint16_t, num_byte_values>> del_open_of_symbol;
     std::vector<counter_t> counters; // the counters with a bound of at least 1
 
     // returns the cost of deleting the text symbol c at boundary b
-    uint16_t del_cost(uint64_t b, uint8_t c) const { return del_of_symbol.empty() ? del[b] : del_of_symbol[b][c]; }
+    uint16_t del_cost(uint64_t b, uint8_t c) const
+    {
+        return del_of_symbol.empty() || del[b] == apm_forbidden ? del[b] : del_of_symbol[b][c];
+    }
+
+    // returns the cost of opening a gap of deletions at boundary b whose first deleted symbol is c
+    uint16_t del_open_cost(uint64_t b, uint8_t c) const { return del_open_of_symbol.empty() ? del_open[b] : del_open_of_symbol[b][c]; }
 };
 
 // the symbols of a text that each IUPAC code in a pattern matches with -iupac
@@ -332,6 +346,25 @@ inline naive_model_costs naive_model(const random_model_t& model, std::span<cons
         }
     }
 
+    /* a cost rule or a counter with bound 0 with text symbols for op gives the deletions or the openings of gaps of
+       deletions of different text symbols different costs */
+    auto by_symbol = [&](uint8_t op) {
+        return std::ranges::any_of(model.rules, [&](const model_rule_t& rule) {
+            return (rule.kind == model_rule_t::_cost || (rule.kind == model_rule_t::_counter && rule.value == 0))
+                && (rule.ops & op) && !rule.to.empty();
+        });
+    };
+
+    if (by_symbol(APM_DEL)) {
+        costs.del_of_symbol.assign(m + 1, {});
+        for (auto& symbols : costs.del_of_symbol) symbols.fill(1);
+    }
+
+    if (by_symbol(APM_OPEN_DEL)) {
+        costs.del_open_of_symbol.assign(m + 1, {});
+        for (auto& symbols : costs.del_open_of_symbol) symbols.fill(0);
+    }
+
     for (const model_rule_t& rule : model.rules) {
         if (rule.kind != model_rule_t::_cost) continue;
         auto [b, e] = positions_of(rule);
@@ -341,14 +374,25 @@ inline naive_model_costs naive_model(const random_model_t& model, std::span<cons
             if (!contains(rule.from, P[i])) continue;
             if (rule.ops & APM_SUB) for (uint64_t c = 0; c < num_byte_values; c++) if (contains(rule.to, c)) costs.sub[i][c] = cost;
             if (rule.ops & APM_INS) costs.ins[i] = cost;
-            if (rule.ops & APM_OPEN) costs.ins_open[i] = cost;
+            if (rule.ops & APM_OPEN_INS) costs.ins_open[i] = cost;
         }
 
         for (uint64_t x = b + 1; x < e; x++) {
             if (rule.ops & APM_DEL) costs.del[x] = cost;
-            if (rule.ops & APM_OPEN) costs.del_open[x] = cost;
+            if (rule.ops & APM_OPEN_DEL) costs.del_open[x] = cost;
+
+            if ((rule.ops & APM_DEL) && !costs.del_of_symbol.empty()) {
+                for (uint64_t c = 0; c < num_byte_values; c++) if (contains(rule.to, c)) costs.del_of_symbol[x][c] = cost;
+            }
+
+            if ((rule.ops & APM_OPEN_DEL) && !costs.del_open_of_symbol.empty()) {
+                for (uint64_t c = 0; c < num_byte_values; c++) if (contains(rule.to, c)) costs.del_open_of_symbol[x][c] = cost;
+            }
         }
     }
+
+    // with costs per deleted symbol, a deletion is forbidden only by a counter, at the ends of P or by the metric
+    if (!costs.del_of_symbol.empty()) for (uint64_t x = 0; x <= m; x++) costs.del[x] = 1;
 
     for (const model_rule_t& rule : model.rules) {
         if (rule.kind != model_rule_t::_counter) continue;
@@ -360,16 +404,18 @@ inline naive_model_costs naive_model(const random_model_t& model, std::span<cons
         counter.ins_open.assign(m, false);
         counter.del.assign(m + 1, false);
         counter.del_open.assign(m + 1, false);
+        counter.to = rule.to;
 
         for (uint64_t i = b; i < e; i++) {
+            if (!contains(rule.from, P[i])) continue;
             counter.sub[i] = rule.ops & APM_SUB;
             counter.ins[i] = rule.ops & APM_INS;
-            counter.ins_open[i] = rule.ops & APM_OPEN;
+            counter.ins_open[i] = rule.ops & APM_OPEN_INS;
         }
 
         for (uint64_t x = b + 1; x < e; x++) {
             counter.del[x] = rule.ops & APM_DEL;
-            counter.del_open[x] = rule.ops & APM_OPEN;
+            counter.del_open[x] = rule.ops & APM_OPEN_DEL;
         }
 
         if (counter.bound > 0) {
@@ -377,16 +423,23 @@ inline naive_model_costs naive_model(const random_model_t& model, std::span<cons
             continue;
         }
 
-        // a counter with bound 0 forbids its operations
+        // a counter with bound 0 forbids its operations (of the text symbols in to)
         for (uint64_t i = 0; i < m; i++) {
-            if (counter.sub[i]) costs.sub[i].fill(apm_forbidden);
+            if (counter.sub[i]) for (uint64_t c = 0; c < num_byte_values; c++) if (counter.counts(c)) costs.sub[i][c] = apm_forbidden;
             if (counter.ins[i]) costs.ins[i] = apm_forbidden;
             if (counter.ins_open[i]) costs.ins_open[i] = apm_forbidden;
         }
 
         for (uint64_t x = 0; x <= m; x++) {
-            if (counter.del[x]) costs.del[x] = apm_forbidden;
-            if (counter.del_open[x]) costs.del_open[x] = apm_forbidden;
+            if (counter.del[x]) {
+                if (costs.del_of_symbol.empty()) costs.del[x] = apm_forbidden;
+                else for (uint64_t c = 0; c < num_byte_values; c++) if (counter.counts(c)) costs.del_of_symbol[x][c] = apm_forbidden;
+            }
+
+            if (counter.del_open[x]) {
+                if (costs.del_open_of_symbol.empty()) costs.del_open[x] = apm_forbidden;
+                else for (uint64_t c = 0; c < num_byte_values; c++) if (counter.counts(c)) costs.del_open_of_symbol[x][c] = apm_forbidden;
+            }
         }
     }
 
@@ -492,7 +545,7 @@ inline std::vector<std::vector<uint64_t>> reference_model_costs(const apm_text_t
 
                     for (const auto& [key, val] : cell(i - 1, j - 1)) {
                         model_alignment_t alignment { val, key.second };
-                        if (alignment.add(costs, costs.sub[i - 1][t], [&](const auto& c) { return !match && c.sub[i - 1]; }))
+                        if (alignment.add(costs, costs.sub[i - 1][t], [&](const auto& c) { return !match && c.sub[i - 1] && c.counts(t); }))
                             relax(cell(i, j), _last_match, alignment);
                     }
                 }
@@ -511,8 +564,9 @@ inline std::vector<std::vector<uint64_t>> reference_model_costs(const apm_text_t
                     for (const auto& [key, val] : cell(i, j - 1)) {
                         const bool opens = key.first != _last_deletion;
                         model_alignment_t alignment { val, key.second };
-                        const bool valid = alignment.add(costs, costs.del[i], [&](const auto& c) { return c.del[i]; })
-                            && (!opens || alignment.add(costs, costs.del_open[i], [&](const auto& c) { return c.del_open[i]; }));
+                        const uint8_t t = text.T[s + j - 1];
+                        const bool valid = alignment.add(costs, costs.del_cost(i, t), [&](const auto& c) { return c.del[i] && c.counts(t); })
+                            && (!opens || alignment.add(costs, costs.del_open_cost(i, t), [&](const auto& c) { return c.del_open[i] && c.counts(t); }));
                         if (valid) relax(cell(i, j), _last_deletion, alignment);
                     }
                 }
@@ -554,7 +608,7 @@ inline std::vector<std::vector<uint64_t>> costs_of_reverse_complements(const std
 }
 
 /**
- * @brief a score compiled naively for a read P (see apm_score_t): the reference of apm_costs_t::score_reaches; the
+ * @brief a score compiled naively for a read P (see apm_score_t): the reference of apm_costs_t::fits_min_score; the
  *        factors apply to the positions and the symbols of P as given (see naive_model)
  */
 struct naive_score_t {
@@ -617,11 +671,14 @@ struct naive_score_t {
             positions.push_back(i);
         }
 
-        return reaches(product, positions);
+        return score_of(product, positions) >= score.min_score;
     }
 
-    // evaluates the complete alignment represented by a CIGAR
-    bool reaches(const cigar_t<uint8_t>& cigar) const
+    // returns whether the score of an alignment reaches the threshold
+    bool reaches(const cigar_t<uint8_t>& cigar) const { return score_of(cigar) >= score.min_score; }
+
+    // returns the score of an alignment
+    double score_of(const cigar_t<uint8_t>& cigar) const
     {
         std::vector<uint64_t> positions;
         double product = 1;
@@ -640,10 +697,15 @@ struct naive_score_t {
             }
         }
 
-        return reaches(product, positions);
+        return score_of(product, positions);
     }
 
-    bool reaches(double product, const std::vector<uint64_t>& positions) const
+    /**
+     * @brief returns the score of an alignment
+     * @param product the product of the factors of its operations
+     * @param positions the positions of these operations
+     */
+    double score_of(double product, const std::vector<uint64_t>& positions) const
     {
         if (score.kind == APM_SCORE_MIT && positions.size() >= 2) {
             const auto [first, last] = std::ranges::minmax_element(positions);
@@ -652,7 +714,7 @@ struct naive_score_t {
             product /= double(positions.size() * positions.size());
         }
 
-        return product >= score.min_score;
+        return product;
     }
 };
 
@@ -680,11 +742,11 @@ inline std::vector<uint64_t> reference_scored_prefixes(std::span<const uint8_t> 
             const uint8_t c = text[j];
             const bool match = costs.matches[i][c];
             auto next = alignment;
-            if (next.add(costs, costs.sub[i][c], [&](const auto& counter) { return !match && counter.sub[i]; }))
+            if (next.add(costs, costs.sub[i][c], [&](const auto& counter) { return !match && counter.sub[i] && counter.counts(c); }))
                 step(i + 1, j + 1, _last_match, match ? MATCH<uint8_t>() : MISMATCH(c), next);
             next = alignment;
-            if (i > 0 && next.add(costs, costs.del_cost(i, c), [&](const auto& counter) { return counter.del[i]; })
-                && (prev == _last_deletion || next.add(costs, costs.del_open[i], [&](const auto& counter) { return counter.del_open[i]; })))
+            if (i > 0 && next.add(costs, costs.del_cost(i, c), [&](const auto& counter) { return counter.del[i] && counter.counts(c); })
+                && (prev == _last_deletion || next.add(costs, costs.del_open_cost(i, c), [&](const auto& counter) { return counter.del_open[i] && counter.counts(c); })))
                 step(i, j + 1, _last_deletion, DEL(c), next);
         }
 
@@ -737,7 +799,7 @@ inline uint64_t model_cigar_cost(const apm_text_t& text, std::span<const uint8_t
                 // a match is a pair of symbols the model matches (e.g., with symbol classes), not only equal symbols
                 if (run.op == cigar_op_t::MATCH && !match) return invalid;
                 if (run.op == cigar_op_t::MISMATCH && (t != run.sym || match)) return invalid;
-                valid = alignment.add(costs, costs.sub[i][t], [&](const auto& c) { return !match && c.sub[i]; });
+                valid = alignment.add(costs, costs.sub[i][t], [&](const auto& c) { return !match && c.sub[i] && c.counts(t); });
                 i++; j++; state = _last_match;
             } else if (run.op == cigar_op_t::INS) {
                 if (i >= P.size() || P[i] != run.sym) return invalid;
@@ -746,8 +808,9 @@ inline uint64_t model_cigar_cost(const apm_text_t& text, std::span<const uint8_t
                 i++; state = _last_insertion;
             } else {
                 if (j >= len || text.T[pos + j] != run.sym) return invalid;
-                valid = alignment.add(costs, costs.del_cost(i, run.sym), [&](const auto& c) { return c.del[i]; }) && (state == _last_deletion
-                    || alignment.add(costs, costs.del_open[i], [&](const auto& c) { return c.del_open[i]; }));
+                valid = alignment.add(costs, costs.del_cost(i, run.sym), [&](const auto& c) { return c.del[i] && c.counts(run.sym); })
+                    && (state == _last_deletion || alignment.add(costs, costs.del_open_cost(i, run.sym),
+                        [&](const auto& c) { return c.del_open[i] && c.counts(run.sym); }));
                 j++; state = _last_deletion;
             }
 

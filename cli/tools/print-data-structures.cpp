@@ -74,7 +74,6 @@ struct print_cli_t {
     // -context-tables: the maximum size of the context tables of move-rb and context_tables as a fraction of the index
     // size
     double context_table_share = 1;
-    bool context_tables_single_length = false; // -context-tables-one-length
 } cli;
 
 /**
@@ -109,8 +108,6 @@ void print_help(std::ostream& out)
         + ", chosen by the construction)", "sa_rlz: the number of values of SA^d in the reference");
     h.option("-context-tables <share>", "number >= 0 (default: " + help_value(defaults.context_table_share) + ")",
         "move-rb and context_tables: the maximum size of the context tables as a fraction of the index size");
-    h.option("-context-tables-one-length", "", "move-rb and context_tables: store the context tables for one pattern "
-        "length only");
     h.group("output");
     h.option("-depth <d>", "integer >= 0 (default: " + std::to_string(defaults.max_depth) + ")",
         "the depth up to which trees are printed (the roots have depth 0)");
@@ -244,7 +241,6 @@ void print_move_rb()
 {
     move_r_params params = index_params();
     params.context_table_share = cli.context_table_share;
-    params.context_tables_single_length = cli.context_tables_single_length;
     move_rb<support> index(cli.input, params);
 
     if (cli.data_structure == "context_tables") {
@@ -321,8 +317,6 @@ void read_arguments(int argc, char** argv)
             cli.max_entries = args.integer("-entries", 1);
         } else if (s == "-context-tables") {
             cli.context_table_share = read_share(args, "-context-tables");
-        } else if (s == "-context-tables-one-length") {
-            cli.context_tables_single_length = true;
         } else {
             throw unknown_option(s);
         }

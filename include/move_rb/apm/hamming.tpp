@@ -150,12 +150,11 @@ std::vector<cigar_t<uint8_t>> apm_hamming<idx_t>::locate(const inp_t& P, const s
     // in CIGAR mode, the search also fills _cigars
     auto result = _params.costs != nullptr ? search_model<LOCATE>(P, scheme) : search<LOCATE>(P, scheme);
 
-    for (const auto& node : result) {
-        node.ctx.locate_phase().locate([&](uint64_t occ) {
+    this->locate_contexts(result.contexts(), [](const auto& node) -> const auto& { return node.ctx; },
+        [&](const auto& node, uint64_t occ) {
             if constexpr (mode == CIGAR) report({occ, node.ctx.pattern_length(), node.ctx.errors(), node.cigar_idx});
             else                         report({occ, node.ctx.pattern_length(), node.ctx.errors()});
         });
-    }
 
     if constexpr (mode == CIGAR) return std::move(_cigars);
     else return {};

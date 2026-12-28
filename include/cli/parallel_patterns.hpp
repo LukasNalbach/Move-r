@@ -27,10 +27,11 @@
 /**
  * @file parallel_patterns.hpp
  * @brief processes the patterns of a file with several threads: the patterns are read in blocks, and the threads take
- *        chunks of consecutive patterns of a block; the output of a pattern is written as soon as the pattern is
- *        processed (pattern_chunk::write), or else with the outputs of its block in the order of the patterns; while
- *        the threads process a block, one of them first writes the output of the previous block and reads the next
- *        one; prints the summary of the queries of all query modes
+ *        chunks of consecutive patterns of a block; the outputs of the patterns are written with the outputs of their
+ *        block in the order of the patterns (pattern_chunk::out) or, whenever the outputs of a thread are large
+ *        enough, in any order (pattern_chunk::unordered_out); while the threads process a block, one of them first
+ *        writes the output of the previous block and reads the next one; prints the summary of the queries of all
+ *        query modes
  */
 
 #ifndef MOVE_R_CLI_PARALLEL_PATTERNS_HPP
@@ -86,13 +87,16 @@ struct pattern_processing_t {
     std::string suffix {}; // the symbols added after each pattern
     uint64_t required_length = 0; // the pattern length before adding the prefix and suffix (0: any length)
     bool log = true; // true <=> the search is logged as a phase with its progress (see process_patterns)
-    uint64_t chunk_symbols = uint64_t{1} << 20; // the number of symbols from which on a chunk is cut
-    // the number of symbols from which on a block after the first is cut (with few threads, its chunks are longer than
-    // chunk_symbols)
-    uint64_t block_symbols = uint64_t{1} << 24;
-    uint64_t chunks_per_thread = 2; // the number of chunks per thread a block is cut into
-    // a chunk contains at least this many times num_interleaved patterns (if num_interleaved > 1)
+    uint64_t block_symbols_per_thread = uint64_t{1} << 21; // a block has at least this many symbols per thread
+    uint64_t block_symbols = uint64_t{1} << 24; // a block after the first has at least this many symbols
+    // the number of chunks per thread a block is cut into, if it has enough patterns: the threads finish a block at
+    // about the same time, even if some patterns take much longer than others
+    uint64_t chunks_per_thread = 64;
+    // a chunk contains at least this many times num_interleaved patterns (if num_interleaved > 1), and a block at least
+    // two such chunks per thread
     uint64_t batches_per_chunk = 4;
+    // the number of bytes from which on a thread writes its unordered outputs (see pattern_chunk::unordered_out)
+    uint64_t unordered_output_bytes = uint64_t{1} << 20;
 };
 
 /** @brief the totals of process_patterns */
@@ -113,12 +117,54 @@ inline void write_output_buffer(std::ostream* stream, std::string& buffer)
     std::string().swap(buffer);
 }
 
+/** @brief the outputs of a thread that are written in any order (see pattern_chunk::unordered_out) */
+class alignas(cache_line_bytes) unordered_outputs {
+public:
+    unordered_outputs(const pattern_processing_t& options, std::mutex& output_mutex)
+        : buffers(options.outputs.size()), options(&options), output_mutex(&output_mutex) {}
+
+    // returns the outputs to the output stream s that are not written yet
+    std::string& buffer(uint64_t s) { return buffers[s]; }
+
+    // writes the outputs, if they have at least options.unordered_output_bytes bytes
+    void write_if_large()
+    {
+        uint64_t size = 0;
+        for (const std::string& buffer : buffers) size += buffer.size();
+        if (size >= options->unordered_output_bytes) write();
+    }
+
+    // writes the outputs to their streams; keeps the memory of the small buffers
+    void write()
+    {
+        if (std::ranges::all_of(buffers, [](const std::string& buffer) { return buffer.empty(); })) return;
+
+        {
+            std::lock_guard<std::mutex> lock(*output_mutex);
+
+            for (uint64_t s = 0; s < buffers.size(); s++) {
+                if (options->outputs[s] != nullptr) options->outputs[s]->write(buffers[s].data(), buffers[s].size());
+            }
+        }
+
+        for (std::string& buffer : buffers) {
+            buffer.clear();
+            if (buffer.capacity() > 4 * options->unordered_output_bytes) std::string().swap(buffer);
+        }
+    }
+
+private:
+    std::vector<std::string> buffers; // the outputs that are not written yet, one buffer per output stream
+    const pattern_processing_t* options; // the options of process_patterns
+    std::mutex* output_mutex; // held while a thread writes to the output streams
+};
+
 /** @brief consecutive patterns of a block, processed by one thread */
 class pattern_chunk {
 public:
-    pattern_chunk(const pattern_reader::pattern_t* patterns, std::string* buffers, uint64_t size,
-        const std::vector<std::ostream*>& outputs, std::mutex& output_mutex)
-        : patterns(patterns), buffers(buffers), num(size), outputs(&outputs), output_mutex(&output_mutex) {}
+    pattern_chunk(const pattern_reader::pattern_t* patterns, std::string* buffers, uint64_t size, uint64_t num_outputs,
+        unordered_outputs& unordered)
+        : patterns(patterns), buffers(buffers), num(size), num_outputs(num_outputs), unordered(&unordered) {}
 
     // returns the number of patterns of the chunk
     uint64_t size() const { return num; }
@@ -127,21 +173,21 @@ public:
     const pattern_reader::pattern_t& pattern(uint64_t j) const { return patterns[j]; }
 
     // returns the output of pattern j of the chunk to the output stream s
-    std::string& out(uint64_t j, uint64_t s = 0) const { return buffers[j * outputs->size() + s]; }
+    std::string& out(uint64_t j, uint64_t s = 0) const { return buffers[j * num_outputs + s]; }
 
-    // writes the outputs of pattern j of the chunk to their streams and frees them
-    void write(uint64_t j) const
-    {
-        std::lock_guard<std::mutex> lock(*output_mutex);
-        for (uint64_t s = 0; s < outputs->size(); s++) write_output_buffer((*outputs)[s], out(j, s));
-    }
+    // returns the buffer to which the whole output of a pattern to the output stream s is appended, if the outputs of
+    // the patterns may be written in any order; after each pattern, end_unordered_out has to be called
+    std::string& unordered_out(uint64_t s = 0) const { return unordered->buffer(s); }
+
+    // ends the output of a pattern to unordered_out
+    void end_unordered_out() const { unordered->write_if_large(); }
 
 private:
     const pattern_reader::pattern_t* patterns; // the patterns of the chunk
     std::string* buffers; // the outputs of the patterns of the chunk, one per pattern and output stream
     uint64_t num; // the number of patterns
-    const std::vector<std::ostream*>* outputs; // the output streams (nullptr: not written)
-    std::mutex* output_mutex; // held while a thread writes to the output streams
+    uint64_t num_outputs; // the number of output streams
+    unordered_outputs* unordered; // the outputs of the thread that are written in any order
 };
 
 /** @brief appends text and integers to a string, in the way an output stream writes them (symbols as characters) */
@@ -166,6 +212,14 @@ public:
         return *this;
     }
 
+    // appends the shortest decimal representation of v
+    string_appender& operator<<(float v)
+    {
+        char buf[std::numeric_limits<float>::max_digits10 + 6]; // the digits, two signs, the point, and the letter and two digits of the exponent
+        s->append(buf, std::to_chars(buf, buf + sizeof(buf), v).ptr);
+        return *this;
+    }
+
 private:
     std::string* s; // the string
 };
@@ -185,20 +239,21 @@ struct pattern_block_t {
  * @param reader the reader of the patterns
  * @param options the options of process_patterns
  * @param block the block
- * @param first true <=> the block is the first one, which is read before the threads start (it has at least
- *        options.chunk_symbols symbols per chunk, the others at least options.block_symbols in total)
+ * @param first true <=> the block is the first one, which is read before the threads start (only the others have at
+ *        least options.block_symbols symbols)
  */
 inline void read_pattern_block(pattern_reader& reader, const pattern_processing_t& options, pattern_block_t& block, bool first)
 {
-    const uint64_t chunks = options.threads <= 1 ? 1 : options.chunks_per_thread * options.threads;
+    const uint64_t threads = std::max<uint64_t>(1, options.threads);
+    const uint64_t chunks = threads == 1 ? 1 : options.chunks_per_thread * threads;
     const uint64_t min_chunk_patterns = options.num_interleaved <= 1 ? 1
         : options.batches_per_chunk * options.num_interleaved;
-    const uint64_t min_symbols = first ? chunks * options.chunk_symbols
-        : std::max(options.block_symbols, chunks * options.chunk_symbols);
+    const uint64_t min_patterns = (threads == 1 ? 1 : 2 * threads) * min_chunk_patterns;
+    const uint64_t min_symbols = std::max(first ? 0 : options.block_symbols, threads * options.block_symbols_per_thread);
     block.size = 0;
     block.symbols = 0;
 
-    while (block.size < chunks * min_chunk_patterns || block.symbols < min_symbols) {
+    while (block.size < min_patterns || block.symbols < min_symbols) {
         if (block.patterns.size() < block.size + 2) block.patterns.resize(block.size + 2);
         pattern_reader::pattern_t& p = block.patterns[block.size];
         if (!reader.next(p)) break;
@@ -246,8 +301,7 @@ inline void read_pattern_block(pattern_reader& reader, const pattern_processing_
 }
 
 /**
- * @brief writes the outputs of the patterns of a block that are not written yet in the order of the patterns and frees
- *        them
+ * @brief writes the outputs of the patterns of a block in the order of the patterns and frees them
  * @param options the options of process_patterns
  * @param block the block
  * @param output_mutex held while a thread writes to the output streams
@@ -276,15 +330,14 @@ inline void write_pattern_block(const pattern_processing_t& options, pattern_blo
 }
 
 /**
- * @brief processes the patterns of a reader with several threads (see the file comment); the outputs that process does
- *        not write with pattern_chunk::write are written in the order of the patterns; with options.log, an empty line
- *        and the phase "searching <number> patterns using <p> threads" are printed, with the progress over the
+ * @brief processes the patterns of a reader with several threads (see the file comment); with options.log, an empty
+ *        line and the phase "searching <number> patterns using <p> threads" are printed, with the progress over the
  *        patterns, if their number is known, and else over the bytes of the input, if it is a file
  * @tparam process_fnc_t type of process
  * @param reader the reader of the patterns
  * @param options the options
  * @param process process(chunk, thread) processes the patterns of a chunk on thread thread (in [0, options.threads))
- *        and appends their output to chunk.out(j, s); chunk.write(j) writes the output of pattern j at once
+ *        and appends their output to chunk.out(j, s) or chunk.unordered_out(s)
  * @return the totals
  */
 template <typename process_fnc_t>
@@ -303,6 +356,7 @@ pattern_totals_t process_patterns(pattern_reader& reader, const pattern_processi
     // block b is held in blocks[b % 3]: while block b is processed, block b - 1 is written and block b + 1 is read
     std::array<pattern_block_t, 3> blocks;
     std::mutex output_mutex; // held while a thread writes to the output streams
+    std::vector<unordered_outputs> unordered(threads, unordered_outputs(options, output_mutex));
     auto start = now();
 
     auto read = [&](pattern_block_t& block, bool first) {
@@ -330,8 +384,10 @@ pattern_totals_t process_patterns(pattern_reader& reader, const pattern_processi
             for (uint64_t c = next_chunk++; c < num_chunks; c = next_chunk++) {
                 const uint64_t first = block.chunk_starts[c];
                 process(pattern_chunk(block.patterns.data() + first, block.buffers.data() + first * num_outputs,
-                    block.chunk_starts[c + 1] - first, options.outputs, output_mutex), thread);
+                    block.chunk_starts[c + 1] - first, num_outputs, unordered[thread]), thread);
             }
+
+            unordered[thread].write();
         });
     }
 

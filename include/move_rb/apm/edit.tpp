@@ -38,10 +38,9 @@
 
 template <typename idx_t, query_support_t query_support>
 template <typename sep_fnc_t>
-auto apm_edit<idx_t, query_support>::cluster_t::local_minima(sep_fnc_t& at_separator) -> std::vector<node_t>
+void apm_edit<idx_t, query_support>::cluster_t::local_minima(std::vector<node_t>& minima, sep_fnc_t& at_separator)
 {
-    std::vector<node_t> minima;
-    minima.reserve(_last_cell + 1);
+    minima.clear();
 
     for (uint64_t i = 0; i <= _last_cell; i++) {
 
@@ -49,8 +48,6 @@ auto apm_edit<idx_t, query_support>::cluster_t::local_minima(sep_fnc_t& at_separ
             minima.emplace_back(take_cell(i));
         }
     }
-
-    return minima;
 }
 
 template <typename idx_t, query_support_t query_support>
@@ -58,8 +55,8 @@ template <typename sep_fnc_t>
 auto apm_edit<idx_t, query_support>::cluster_t::choose_center(uint16_t k_min, std::vector<node_t>& descendants,
     std::vector<uint16_t>& init_dists, sep_fnc_t& at_separator) -> std::tuple<node_t, bool>
 {
-    descendants.reserve(_dists.size());
-    init_dists.reserve(_dists.size());
+    descendants.clear();
+    init_dists.clear();
     node_t node;
     uint64_t i = _last_cell + 1;
 
@@ -405,37 +402,84 @@ template <cigar_mode_t mode, typename report_fnc_t>
 void apm_edit<idx_t, query_support>::report_contexts(std::vector<context_ref_t<mode>>& ctxts_sorted, report_fnc_t& report) const
 {
     sort_by_intervals<mode>(ctxts_sorted);
-    auto ivs = effective_intervals<mode>(ctxts_sorted);
-    uint64_t iv_idx = 0;
+    const std::vector<occurrence_interval_t> ivs = effective_intervals<mode>(ctxts_sorted);
 
-    // locate the occurrences of each context that is not nested in the previous one, and report each occurrence with
-    // the interval that contains its suffix array position; the positions are reported from the center outwards
-    for (auto it = ctxts_sorted.begin(); it != ctxts_sorted.end();) {
-        const node_t& node = node_of<mode>(*it);
-        auto [beg, end] = node.ctx.forward_sa_interval();
-        auto loc_ctx = locate_phase_with_positions(node.ctx);
-        uint64_t center = loc_ctx.compute_center();
-        uint64_t iv_idx_max = ivs.size() - 1;
-        uint64_t iv_idx_center = exp_search_max_leq<RIGHT>(center, iv_idx, iv_idx_max, [&](uint64_t x) {return ivs[x].beg();});
-        iv_idx = iv_idx_center;
+    auto report_occ = [&](uint64_t occ, const occurrence_interval_t& iv) {
+        if constexpr (mode == CIGAR) report({occ, iv.len(), iv.err(), iv.cigar_idx});
+        else                         report({occ, iv.len(), iv.err()});
+    };
 
-        loc_ctx.locate([&](uint64_t pos, uint64_t occ){
+    // calls locate(ctx, first, last) for each context ctx that is not nested in the previous one, where the intervals
+    // ivs[first..last] cover its suffix array interval
+    auto for_each_outer_context = [&](auto locate) {
+        // the last interval in ivs from first on that begins at or before a position
+        auto interval_of = [&](uint64_t pos, uint64_t first) {
+            return exp_search_max_leq<RIGHT>(pos, first, ivs.size() - 1, [&](uint64_t x) { return ivs[x].beg(); });
+        };
 
+        uint64_t last = 0;
+
+        for (auto it = ctxts_sorted.begin(); it != ctxts_sorted.end();) {
+            const auto& ctx = node_of<mode>(*it).ctx;
+            const auto [beg, end] = ctx.forward_sa_interval();
+            // an interval in ivs can cover the ends of several contexts
+            const uint64_t first = interval_of(beg, last);
+            last = interval_of(end, first);
+            locate(ctx, first, last);
+
+            // skip the contexts nested in this one (their positions are reported with this one)
+            do { it++; } while (it != ctxts_sorted.end() && std::get<0>(node_of<mode>(*it).ctx.forward_sa_interval()) <= end);
+        }
+    };
+
+    // locates the occurrences of a context from its center outwards and reports each one with the interval in ivs[first..last]
+    // that contains its suffix array position
+    auto locate_from_center = [&](const auto& ctx, uint64_t first, uint64_t last) {
+        auto loc_ctx = locate_phase_with_positions(ctx);
+        const uint64_t center = loc_ctx.compute_center();
+        const uint64_t iv_center = exp_search_max_leq<RIGHT>(center, first, last, [&](uint64_t x) { return ivs[x].beg(); });
+        uint64_t iv = iv_center;
+
+        loc_ctx.locate([&](uint64_t pos, uint64_t occ) {
             if (pos <= center) {
-                if (iv_idx > 0 && pos < ivs[iv_idx].beg()) [[unlikely]] iv_idx--;
+                if (iv > first && pos < ivs[iv].beg()) [[unlikely]] iv--;
             } else {
-                if (iv_idx < iv_idx_center) [[unlikely]] iv_idx = iv_idx_center;
-                if (ivs[iv_idx].end() < pos && iv_idx < iv_idx_max) [[unlikely]] iv_idx++;
+                if (iv < iv_center) [[unlikely]] iv = iv_center;
+                if (ivs[iv].end() < pos && iv < last) [[unlikely]] iv++;
             }
 
-            if constexpr (mode == CIGAR) report({occ, ivs[iv_idx].len(), ivs[iv_idx].err(), ivs[iv_idx].cigar_idx});
-            else                         report({occ, ivs[iv_idx].len(), ivs[iv_idx].err()});
+            report_occ(occ, ivs[iv]);
+        });
+    };
+
+    if constexpr (apm_edit::locates_in_strands) {
+        // [0..number of outer contexts - 1] the intervals in ivs of the outer contexts
+        std::vector<std::pair<uint32_t, uint32_t>> ranges;
+
+        // state: the index in ivs of the interval of the previous occurrence of the strand, relative to that of the first one
+        phi_strands strands(_index.forward_index(), [&](uint64_t x, uint64_t pos, uint64_t occ, uint64_t& state) {
+            const auto [first, last] = ranges[x];
+
+            if (first < last) {
+                while (pos < ivs[first + state].beg()) state--;
+                while (pos > ivs[first + state].end()) state++;
+            }
+
+            report_occ(occ, ivs[first + state]);
         });
 
-        iv_idx = std::max<uint64_t>(iv_idx, iv_idx_center);
+        for_each_outer_context([&](const auto& ctx, uint64_t first, uint64_t last) {
+            const uint64_t x = ranges.size();
+            ranges.emplace_back(uint32_t(first), uint32_t(last));
+            // the positions are needed only to find the interval of an occurrence
+            const bool added = first == last ? ctx.locate_phase().add_to_strands(strands, x)
+                : locate_phase_with_positions(ctx).add_to_strands(strands, x);
+            if (!added) locate_from_center(ctx, first, last);
+        });
 
-        // skip the contexts nested in this one (their positions are reported with this one)
-        do {it++;} while (it != ctxts_sorted.end() && std::get<0>(node_of<mode>(*it).ctx.forward_sa_interval()) <= end);
+        strands.finish();
+    } else {
+        for_each_outer_context(locate_from_center);
     }
 }
 
@@ -444,14 +488,12 @@ template <cigar_mode_t mode, typename report_fnc_t>
 void apm_edit<idx_t, query_support>::report_every_context(const std::vector<context_ref_t<mode>>& ctxts,
     report_fnc_t& report) const
 {
-    for (const context_ref_t<mode>& ref : ctxts) {
-        const node_t& node = node_of<mode>(ref);
-
-        node.ctx.locate_phase().locate([&](uint64_t occ) {
+    this->locate_contexts(ctxts, [](const context_ref_t<mode>& ref) -> const auto& { return node_of<mode>(ref).ctx; },
+        [&](const context_ref_t<mode>& ref, uint64_t occ) {
+            const node_t& node = node_of<mode>(ref);
             if constexpr (mode == CIGAR) report({occ, node.match_len(), node.ctx.errors(), cigar_idx_of<mode>(ref)});
             else                         report({occ, node.match_len(), node.ctx.errors()});
         });
-    }
 }
 
 template <typename idx_t, query_support_t query_support>
@@ -591,9 +633,10 @@ auto apm_edit<idx_t, query_support>::search(const inp_t& P, const search_scheme_
     std::vector<edit_distance_matrix<matrix_word_t>> matrices_fwd, matrices_bwd;
     matrices_fwd.resize(p);
     matrices_bwd.resize(p);
+    std::vector<step_buffers_t> buffers(p);
 
     for (const apm_search_steps& steps : searches) {
-        search_data_t<matrix_word_t> data{steps, parts, stacks, matrices_fwd, matrices_bwd, result};
+        search_data_t<matrix_word_t> data{steps, parts, stacks, matrices_fwd, matrices_bwd, buffers, result};
 
         for (uint64_t p_idx = 0; p_idx < p; p_idx++) {
             parts[steps.part(p_idx)].set_direction(steps.dir(p_idx));
@@ -651,10 +694,10 @@ auto apm_edit<idx_t, query_support>::search(const inp_t& P, const search_scheme_
 template <typename idx_t, query_support_t query_support>
 template <typename matrix_word_t>
 void apm_edit<idx_t, query_support>::search_part(node_t& node, uint64_t p_idx, search_data_t<matrix_word_t>& data,
-    const std::vector<node_t>& descendants_prev_dir, const std::vector<node_t>& descendants_other_dir,
-    const std::vector<uint16_t>& dists_prev_dir, const std::vector<uint16_t>& dists_other_dir) const
+    std::span<const node_t> descendants_prev_dir, std::span<const node_t> descendants_other_dir,
+    std::span<const uint16_t> dists_prev_dir, std::span<const uint16_t> dists_other_dir) const
 {
-    auto& [steps, parts, stacks, matrices_fwd, matrices_bwd, result] = data;
+    auto& [steps, parts, stacks, matrices_fwd, matrices_bwd, buffers, result] = data;
 
     const auto& part = parts[steps.part(p_idx)];
     uint64_t k_max = steps.k_max(p_idx);
@@ -664,30 +707,28 @@ void apm_edit<idx_t, query_support>::search_part(node_t& node, uint64_t p_idx, s
     auto& matrix = dir == RIGHT ? matrices_fwd[steps.part(p_idx)] : matrices_bwd[steps.part(p_idx)];
 
     // the descendants of the direction of this step, and those of the other direction
-    const auto& dists = dir_switch ? dists_other_dir : dists_prev_dir;
-    const auto& descendants = dir_switch ? descendants_other_dir : descendants_prev_dir;
-    const auto& dists_rev = dir_switch ? dists_prev_dir : dists_other_dir;
-    const auto& descendants_rev = dir_switch ? descendants_prev_dir : descendants_other_dir;
+    const std::span<const uint16_t> dists = dir_switch ? dists_other_dir : dists_prev_dir;
+    const std::span<const node_t> descendants = dir_switch ? descendants_other_dir : descendants_prev_dir;
+    const std::span<const uint16_t> dists_rev = dir_switch ? dists_prev_dir : dists_other_dir;
+    const std::span<const node_t> descendants_rev = dir_switch ? descendants_prev_dir : descendants_other_dir;
 
     // the first column of the matrix: the error count of node, or the distances of the descendants increased by the
     // errors added since they were computed
-    std::vector<uint16_t> init_dists;
+    std::vector<uint16_t>& init_dists = buffers[p_idx].init_dists;
+    init_dists.clear();
 
     if (dists.empty()) {
         init_dists.emplace_back(node.ctx.errors());
     } else {
         uint16_t prev_dist = dir_switch ? *min_element(dists.begin(), dists.end()) : dists[0];
         uint16_t added_errors = node.ctx.errors() - prev_dist;
-        init_dists.reserve(dists.size());
-
-        for (uint64_t i = 0; i < dists.size(); i++) {
-            init_dists.emplace_back(dists[i] + added_errors);
-        }
+        for (const uint16_t dist : dists) init_dists.emplace_back(dist + added_errors);
     }
 
     if (!matrix.is_initialized()) set_matrix_input(matrix, part);
     matrix.init(k_max, init_dists);
-    cluster_t cluster(matrix.last_col_size(), k_max, node.match_len());
+    cluster_t& cluster = buffers[p_idx].cluster;
+    cluster.init(matrix.last_col_size(), k_max, node.match_len());
 
     if (matrix.is_in_final_column(0)) {
         auto node_copy = node;
@@ -702,7 +743,7 @@ void apm_edit<idx_t, query_support>::search_part(node_t& node, uint64_t p_idx, s
     if (!descendants.empty()) {
         for (uint64_t i = 0; i < descendants.size() && descendants[i].match_len() < matrix.num_rows(); i++) {
             if (branch_and_bound<matrix_word_t>(matrix, cluster, descendants[i], p_idx, data,
-                dists_rev, descendants_rev, {descendants.begin() + i + 1, descendants.end()})
+                dists_rev, descendants_rev, descendants.subspan(i + 1))
             ) return;
         }
 
@@ -759,17 +800,18 @@ void apm_edit<idx_t, query_support>::add_result(node_set_t& result, const node_t
 template <typename idx_t, query_support_t query_support>
 template <typename matrix_word_t>
 void apm_edit<idx_t, query_support>::flush_cluster(cluster_t& cluster, uint64_t p_idx, search_data_t<matrix_word_t>& data,
-    const std::vector<uint16_t>& dists_rev, const std::vector<node_t>& descendants_rev,
-    const std::vector<node_t>& remaining_descendants) const
+    std::span<const uint16_t> dists_rev, std::span<const node_t> descendants_rev,
+    std::span<const node_t> remaining_descendants) const
 {
-    auto& [steps, parts, stacks, matrices_fwd, matrices_bwd, result] = data;
+    auto& [steps, parts, stacks, matrices_fwd, matrices_bwd, buffers, result] = data;
+    std::vector<node_t>& minima = buffers[p_idx].minima;
     const uint16_t k_min = steps.k_min(p_idx);
     const direction_t dir = steps.dir(p_idx);
     auto at_separator = [&](const node_t& node) { return this->extends_with_separator(node.ctx, dir); };
 
     // adds the local minima with at least k_min errors to the result (see add_result)
     auto report_at_end = [&]() {
-        auto minima = cluster.local_minima(at_separator);
+        cluster.local_minima(minima, at_separator);
         for (auto& node_cur : minima) if (node_cur.ctx.errors() >= k_min) add_result(result, node_cur);
     };
 
@@ -781,7 +823,7 @@ void apm_edit<idx_t, query_support>::flush_cluster(cluster_t& cluster, uint64_t 
         if (p_idx + 1 == parts.size()) {
             report_at_end();
         } else {
-            auto minima = cluster.local_minima(at_separator);
+            cluster.local_minima(minima, at_separator);
 
             for (auto& node : minima)
                 if (node.ctx.errors() >= k_min)
@@ -792,8 +834,8 @@ void apm_edit<idx_t, query_support>::flush_cluster(cluster_t& cluster, uint64_t 
     }
 
     // else continue in the same direction from one cell, with the cells after it as descendants
-    std::vector<node_t> descendants;
-    std::vector<uint16_t> dists;
+    std::vector<node_t>& descendants = buffers[p_idx].descendants;
+    std::vector<uint16_t>& dists = buffers[p_idx].dists;
     auto [center, found] = cluster.choose_center(k_min, descendants, dists, at_separator);
 
     // no local minimum with at least k_min errors: the alignments on this path are found by another search
@@ -815,10 +857,10 @@ void apm_edit<idx_t, query_support>::flush_cluster(cluster_t& cluster, uint64_t 
 template <typename idx_t, query_support_t query_support>
 template <typename matrix_word_t>
 bool apm_edit<idx_t, query_support>::branch_and_bound(edit_distance_matrix<matrix_word_t>& matrix, cluster_t& cluster,
-    const node_t& node, uint64_t p_idx, search_data_t<matrix_word_t>& data, const std::vector<uint16_t>& dists_rev,
-    const std::vector<node_t>& descendants_rev, const std::vector<node_t>& remaining_descendants) const
+    const node_t& node, uint64_t p_idx, search_data_t<matrix_word_t>& data, std::span<const uint16_t> dists_rev,
+    std::span<const node_t> descendants_rev, std::span<const node_t> remaining_descendants) const
 {
-    auto& [steps, parts, stacks, matrices_fwd, matrices_bwd, result] = data;
+    const apm_search_steps& steps = data.steps;
     uint64_t row = node.match_len();
 
     if (row >= matrix.num_rows()) return true;

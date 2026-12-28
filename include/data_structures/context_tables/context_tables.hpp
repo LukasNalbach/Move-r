@@ -67,9 +67,8 @@ inline constexpr bool symbol_major_keys(context_order_t order, context_extension
 { return (order == _forward_order) == (key == _primary_extension); }
 
 /**
- * @brief stores, for every pattern of length <= max_length() that occurs in T (or for every pattern of the one
- *        length single_length()), its suffix array interval in T and the interval of the reversed pattern in T^R,
- *        and the keys to go from a pattern to its extensions by one symbol
+ * @brief stores, for every pattern of length <= max_length() that occurs in T, its suffix array interval in T and the
+ *        interval of the reversed pattern in T^R, and the keys to go from a pattern to its extensions by one symbol
  *
  * A level stores the patterns of one length in two orders: sorted by the starting position of their suffix
  * array interval in T (forward order) and sorted by the starting position of the interval of their reverse
@@ -89,7 +88,7 @@ public:
     static constexpr uint32_t no_entry = std::numeric_limits<uint32_t>::max();
 
     // identifies the format of serialized context tables
-    static constexpr uint64_t format = 0x637478746162'0002;
+    static constexpr uint64_t format = 0x637478746162'0003;
 
     // the patterns of one length in one order
     struct order_t {
@@ -103,8 +102,7 @@ public:
         std::vector<std::pair<uint32_t, uint64_t>> end_exceptions;
 
         /* the keys of the entries for an extension in primary direction: [0..num_entries-1] the keys in increasing
-           order, the key of entry e has rank e (see symbol_major_keys); in a single-length level, the
-           patterns packed by packed_key */
+           order, the key of entry e has rank e (see symbol_major_keys) */
         rank_select_set primary_keys;
 
         // the keys of the entries for an extension in secondary direction (as primary_keys)
@@ -198,22 +196,16 @@ protected:
 
     uint64_t sigma = 0; // size of the alphabet the keys are computed with
 
-    // the levels: [0..levels.size()-1] levels[l - 1] stores the patterns of length l (see single_len)
+    // the levels: [0..levels.size()-1] levels[l - 1] stores the patterns of length l
     std::vector<level_t> levels;
-
-    // 0 <=> the levels of all lengths in [1..levels.size()] are stored; else levels.back() stores the patterns of
-    // length single_len with their packed symbols as primary keys (see packed_key), and the levels before
-    // it store the patterns of the lengths in [1..levels.size() - 1]
-    uint64_t single_len = 0;
 
     // the entries of the patterns of length 1: [0..sigma-1] the entry of the pattern c (the same in both orders), or no_entry
     std::vector<uint32_t> symbol_entries;
 
     // ############################# INTERNAL METHODS #############################
 
-    // returns the level storing the patterns of length len (see single_len)
-    inline const level_t& level_of(uint64_t len) const
-    { return single_len != 0 && len == single_len ? levels.back() : levels[len - 1]; }
+    // returns the level storing the patterns of length len
+    inline const level_t& level_of(uint64_t len) const { return levels[len - 1]; }
 
     // returns the key of the extension of the pattern of length len with entry entry by sym (see symbol_major_keys)
     template <context_extension_t key, context_order_t order>
@@ -235,10 +227,7 @@ public:
     inline bool empty() const { return levels.empty(); }
 
     // returns the maximum length l, s.t. the patterns of all lengths in [1..l] are stored (0 if empty)
-    inline uint64_t max_length() const { return single_len == 0 ? levels.size() : levels.size() - 1; }
-
-    // returns single_len
-    inline uint64_t single_length() const { return single_len; }
+    inline uint64_t max_length() const { return levels.size(); }
 
     // returns the alphabet size (the largest symbol + 1)
     inline uint64_t alphabet_size() const { return sigma; }
@@ -277,15 +266,14 @@ public:
     uint64_t size_in_bytes(context_order_t order) const;
 
     /**
-     * @brief logs the alphabet size, the lengths and the numbers of patterns, one per line, the patterns of the
-     *        lengths 1 to max_length() as a tree (each pattern below the pattern from which its last primary
-     *        extension started), and the patterns of the single-length level as a table; a pattern is logged with its suffix
-     *        array interval in T, the interval of its reverse in T^R (if the reverse order is stored) and whether a
-     *        sample is stored for it
+     * @brief logs the alphabet size, the lengths and the numbers of patterns, one per line, and the patterns as a tree
+     *        (each pattern below the pattern from which its last primary extension started); a pattern is logged with
+     *        its suffix array interval in T, the interval of its reverse in T^R (if the reverse order is stored) and
+     *        whether a sample is stored for it
      * @param symbol returns a symbol (in the internal effective alphabet) as it is logged
      * @param primary_prepends true <=> an extension in primary direction adds a symbol on the left
      * @param max_depth the patterns up to this length are logged in the tree
-     * @param max_entries at most this many patterns are logged in the tree and in the table
+     * @param max_entries at most this many patterns are logged in the tree
      */
     void log_data_structures(const std::function<std::string(uint64_t)>& symbol, bool primary_prepends,
         uint64_t max_depth = default_logged_tree_depth, uint64_t max_entries = default_logged_entries) const;
@@ -446,44 +434,10 @@ public:
         }
     }
 
-    /**
-     * @brief returns the key of a pattern in a single-length table, i.e., its symbols packed to the base
-     *        sigma with sym(0) as the most significant symbol
-     * @tparam sym_fnc_t type of sym
-     * @param sym function returning the symbols (in the internal effective alphabet); for the forward order,
-     *        sym(i) is the i-th symbol of the pattern, for the reverse order the i-th symbol of the reverse pattern
-     * @param len length of the pattern (must be single_length())
-     */
-    template <typename sym_fnc_t>
-    inline uint64_t packed_key(sym_fnc_t sym, uint64_t len) const
-    {
-        uint64_t key = 0;
-        for (uint64_t i = 0; i < len; i++) key = key * sigma + sym(i);
-        return key;
-    }
-
-    /**
-     * @brief returns the entry of a pattern in a single-length table
-     * @tparam order order of the returned entry (the key must be packed for this order, see packed_key)
-     * @param key packed key of the pattern
-     * @return the entry, or no_entry if the pattern does not occur
-     */
-    template <context_order_t order>
-    inline uint32_t lookup(uint64_t key) const
-    {
-        const rank_select_set& k = levels.back().orders[order].primary_keys;
-        const uint64_t rank = k.index_of(key);
-        if (rank == k.num_ones()) [[unlikely]] return no_entry;
-        return uint32_t(rank);
-    }
-
     // ############################# CONSTRUCTION METHODS #############################
 
     // sets the alphabet size (must be set before the first level is appended)
     void set_alphabet_size(uint64_t size) { sigma = size; }
-
-    // sets single_len
-    void set_single_length(uint64_t len) { single_len = len; }
 
     // appends a level (the levels must be appended in increasing order of the pattern length)
     void push_level(level_t&& level)
@@ -505,7 +459,6 @@ public:
     void clear()
     {
         sigma = 0;
-        single_len = 0;
         levels.clear();
         levels.shrink_to_fit();
         symbol_entries.clear();
@@ -524,7 +477,6 @@ public:
         uint64_t num_levels = levels.size();
         out.write((char*) &num_levels, sizeof(uint64_t));
         out.write((char*) &sigma, sizeof(uint64_t));
-        out.write((char*) &single_len, sizeof(uint64_t));
         write_vector(out, symbol_entries);
 
         for (const level_t& l : levels) l.serialize(out);
@@ -545,7 +497,6 @@ public:
         uint64_t num_levels;
         in.read((char*) &num_levels, sizeof(uint64_t));
         in.read((char*) &sigma, sizeof(uint64_t));
-        in.read((char*) &single_len, sizeof(uint64_t));
         read_vector(in, symbol_entries);
         levels.resize(num_levels);
 

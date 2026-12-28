@@ -88,7 +88,7 @@ void print_help(std::ostream& out)
         "locate-move), locate-move-lcp, rlzsa or rlzsa-lcp");
     h.group("execution");
     print_execution_options(h, "the BWT is built with the prefix-free parsing (pfp-rlbwt) and stored in "
-        "<input_file>.bwt-runs, which is reused by later builds without being checked against the input");
+        "<input_file>.bwt-run-data, which is reused by later builds without being checked against the input");
     h.group("measurement");
     print_build_measurement_options(h, true);
 }
@@ -247,7 +247,7 @@ void print_multi_mums_help(std::ostream& out)
         "in document j, empty if it does not occur there");
     h.group("execution");
     print_execution_options(h, "the BWT is built with the prefix-free parsing (pfp-rlbwt) and stored in "
-        "<input_file>.bwt-runs, which is reused by later builds without being checked against the input");
+        "<input_file>.bwt-run-data, which is reused by later builds without being checked against the input");
     h.group("measurement");
     print_build_measurement_options(h, false);
 }

@@ -44,6 +44,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -55,6 +56,7 @@
 
 #include <move_rb/apm/model/model.hpp>
 #include <cli/alignment_output_cli.hpp>
+#include <cli/bam_output_cli.hpp>
 #include <misc/cli_help.hpp>
 #include <move_rb/apm/schemes/default_scheme.hpp>
 #include <misc/fasta.hpp>
@@ -133,26 +135,35 @@ struct apm_query_cli_t {
     std::string pattern_suffix; // the symbols added after each pattern (the PAM with -crispr)
     std::string path_hist_file; // -histogram
     std::string path_sam_file; // -sam
+    std::string path_bam_file; // -bam
     std::string path_paf_file; // -paf
     std::string path_bed_file; // -bed
     std::string path_strings_file; // -strings
     bool strings_sequences = false; // -strings-names: with -strings, the names of the sequences are written too
-    bool write_seq = false; // -sam-seq: SEQ and QUAL are written in the primary SAM record of a read
-    // false <=> -no-revcompl: with -sam, -paf, -bed or -strings, the reverse complement of each pattern is searched too
+    alignment_output_options_t records; // -tags, -no-cigar, -no-seq, -primary-only: the contents of the SAM, BAM and PAF records
+    uint64_t bam_level = default_bgzf_level; // -bam-level
+    // false <=> -no-revcompl: with -sam, -bam, -paf, -bed or -strings, the reverse complement of each pattern is searched too
     bool reverse_complements = true;
-    bool best_only = false; // -primary-only: only the primary SAM record of a read is written
-    bool no_cigar = false; // -no-cigar: no CIGAR is computed or written
-    std::string tool; // the name of the tool, e.g. move-rb (for the program line of a SAM file)
-    std::string command_line; // the command line (for the program line of a SAM file)
+    std::string tool; // the name of the tool, e.g. move-rb (for the program line of a SAM or BAM file)
+    std::string command_line; // the command line (for the program line of a SAM or BAM file)
     /* the search schemes of the queries of the patterns file: with a built-in scheme and -bestmap or an error model,
        the scheme for each number e <= max_errors of errors, otherwise only the scheme for max_errors errors; each
        scheme is built when a query first uses it (see scheme_for_errors) */
     std::shared_ptr<apm_scheme_cache_t> schemes = std::make_shared<apm_scheme_cache_t>();
     std::ofstream hist_file; // -histogram
     std::ofstream sam_file; // -sam
+    std::ofstream bam_file; // -bam
     std::ofstream paf_file; // -paf
     std::ofstream bed_file; // -bed
     std::ofstream strings_file; // -strings
+
+    // returns what err() of the occurrences of a pattern is
+    occurrence_err_t err_kind(const std::string& name) const
+    {
+        if (apm_model.has_score_costs()) return ERR_SCORE_COST;
+        const auto rules = pattern_models.find(name);
+        return apm_model.has_costs() || (rules != pattern_models.end() && rules->second.has_costs()) ? ERR_COST : ERR_NUM_ERRORS;
+    }
 };
 
 // the files and the names of the approximate queries of a patterns file
@@ -175,7 +186,7 @@ struct apm_query_run_t {
  */
 inline void print_apm_input_options(help_printer& h)
 {
-    h.option("-no-revcompl", "", "with -sam, -paf, -bed or -strings: do not also search the reverse complement of each "
+    h.option("-no-revcompl", "", "with -sam, -bam, -paf, -bed or -strings: do not also search the reverse complement of each "
         "pattern (else its occurrences are written with the SAM flag 0x10 and the strand -)");
 }
 
@@ -201,7 +212,8 @@ inline void print_apm_model_options(help_printer& h, bool locate);
 inline void print_crispr_options(help_printer& h, bool locate);
 
 /**
- * @brief prints the options -sam, -paf, -bed, -sam-seq, -primary-only and -no-cigar (locate) or -histogram (count)
+ * @brief prints the options of the output files of locate (-sam, -bam, -paf, -bed and -strings) and of the contents of their
+ *        records, or -histogram (count)
  * @param h the help printer
  * @param locate true <=> the help of locate
  * @param built_with how an index with sequences is built, e.g. "move-rb build in the FASTA mode"
@@ -337,30 +349,38 @@ inline void apply_crispr_options(apm_query_cli_t& apm);
  */
 inline void check_apm_query_options(apm_query_cli_t& apm);
 
-// opens the files of -histogram, -sam, -paf, -bed and -strings (see open_output_file)
+// opens the files of -histogram, -sam, -bam, -paf, -bed and -strings (see open_output_file)
 inline void open_apm_query_files(apm_query_cli_t& apm)
 {
     open_output_file(apm.hist_file, apm.path_hist_file);
     open_output_file(apm.sam_file, apm.path_sam_file);
+    open_output_file(apm.bam_file, apm.path_bam_file);
     open_output_file(apm.paf_file, apm.path_paf_file);
     open_output_file(apm.bed_file, apm.path_bed_file);
     open_output_file(apm.strings_file, apm.path_strings_file);
 }
 
-// closes the files of -histogram, -sam, -paf, -bed and -strings (see close_output_file)
+// closes the files of -histogram, -sam, -bam, -paf, -bed and -strings (see close_output_file)
 inline void close_apm_query_files(apm_query_cli_t& apm)
 {
     close_output_file(apm.hist_file, apm.path_hist_file);
     close_output_file(apm.sam_file, apm.path_sam_file);
+    close_output_file(apm.bam_file, apm.path_bam_file);
     close_output_file(apm.paf_file, apm.path_paf_file);
     close_output_file(apm.bed_file, apm.path_bed_file);
     close_output_file(apm.strings_file, apm.path_strings_file);
 }
 
-// returns whether locate computes the CIGARs of the occurrences: with -sam or -paf, without -no-cigar, and with -strings
+// returns whether locate computes the CIGARs of the occurrences: if they are written, or if the scores or the numbers of
+// errors of the occurrences are written and only known from their CIGARs
 inline bool apm_locate_with_cigar(const apm_query_cli_t& apm)
 {
-    return ((apm.sam_file.is_open() || apm.paf_file.is_open()) && !apm.no_cigar) || apm.strings_file.is_open();
+    if (apm.strings_file.is_open()) return true;
+    const bool with_records = apm.sam_file.is_open() || apm.bam_file.is_open() || apm.paf_file.is_open();
+    if (apm.apm_model.score.kind != APM_SCORE_NONE) return with_records || apm.bed_file.is_open();
+    const bool with_costs = apm.apm_model.has_costs()
+        || std::ranges::any_of(apm.pattern_models, [](const auto& rules) { return rules.second.has_costs(); });
+    return with_records && (apm.records.write_cigar || with_costs);
 }
 
 /**
@@ -398,7 +418,7 @@ void run_apm_count_queries(const index_t& index, apm_query_cli_t& apm, const apm
 // ############################# LOCATE #############################
 
 /**
- * @brief locates the occurrences of a read on one strand (with -sam, -paf, -bed or -strings), sorts them by position
+ * @brief locates the occurrences of a read on one strand (with -sam, -bam, -paf, -bed or -strings), sorts them by position
  *        and, with the edit distance, removes the occurrences that overlap a better one (see
  *        filter_edit_distance_occurrences);
  *        with k > 0 or an error model, std::runtime_error is thrown if the read is too short for the search scheme
@@ -419,7 +439,7 @@ void locate_strand(const apm_query_cli_t& apm, const index_t& index, const std::
 
 /**
  * @brief locates the approximate occurrences of the patterns of the patterns file and prints the summary
- * @tparam cm whether the occurrences have a CIGAR (with -sam or -paf without -no-cigar)
+ * @tparam cm whether the occurrences have a CIGAR (with -sam, -bam or -paf without -no-cigar)
  * @tparam index_t type of the index (a move_rb that supports approximate pattern matching and locates all occurrences)
  * @tparam log_sizes_fnc_t type of log_sizes
  * @param index the index

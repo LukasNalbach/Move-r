@@ -114,7 +114,7 @@ template <move_r_support support>
 void move_rb<support>::build_reverse_order(::context_tables::level_t& lvl,
     std::vector<uint64_t>& beg_R, std::vector<uint64_t>& width, const std::vector<uint64_t>& primary_keys,
     const std::vector<uint64_t>& secondary_keys, const no_init_vector<uint32_t>& parent_perm, uint64_t num_parents,
-    const std::vector<uint64_t>& packed_rev, no_init_vector<uint32_t>& perm, std::vector<uint64_t>& packed_rev_sorted, uint64_t p) const
+    no_init_vector<uint32_t>& perm, uint64_t p) const
 {
     const uint64_t num_entries = lvl.num_entries;
     auto& rev = lvl.orders[_reverse_order];
@@ -132,7 +132,6 @@ void move_rb<support>::build_reverse_order(::context_tables::level_t& lvl,
     std::vector<uint64_t> keys_rev; // [0..num_entries-1] the keys of the entries in reverse order
     beg_R_sorted.reserve(num_entries + 1);
     keys_rev.reserve(num_entries);
-    if (!packed_rev.empty()) packed_rev_sorted.reserve(num_entries);
     resize_no_init(perm, num_entries);
 
     // the right limit of an interval is stored only if the next interval does not start at the next position
@@ -155,7 +154,6 @@ void move_rb<support>::build_reverse_order(::context_tables::level_t& lvl,
         const uint64_t sym = primary_keys[i] / num_parents;
         const uint64_t parent = primary_keys[i] - sym * num_parents;
         keys_rev.emplace_back(uint64_t(parent_perm[parent]) * sigma + sym);
-        if (!packed_rev.empty()) packed_rev_sorted.emplace_back(packed_rev[i]);
     }
 
     if (has_prev_R && prev_e_R + 1 != n) rev.end_exceptions.emplace_back(uint32_t(num_entries - 1), prev_e_R);
@@ -180,8 +178,7 @@ void move_rb<support>::build_reverse_order(::context_tables::level_t& lvl,
 }
 
 template <move_r_support support>
-void move_rb<support>::build_context_tables(double share, uint64_t base,
-    bool single_length, uint64_t p)
+void move_rb<support>::build_context_tables(double share, uint64_t base, uint64_t p)
 {
     _context_tables.clear();
     if (share <= 0) return;
@@ -205,41 +202,23 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
     std::vector<uint32_t> entry_of_symbol; // [0..sigma-1] the entry of the pattern c in level 1
     _context_tables.set_alphabet_size(sigma);
 
-    /* single-length mode: only the levels 1..num_short_levels and the last level that fits into budget bytes are
-       stored; the last level is keyed by the packed patterns (see context_tables::single_len), so sigma^len < 2^64
-       has to hold. A pattern P[0..len-1] is packed as sum_i P[i] * sigma^(len-1-i), where P[0] is the symbol of the
-       last primary extension. */
-    typename ::context_tables::level_t single_length_level; // the last level that fits into budget bytes
-    std::vector<typename ::context_tables::level_t> short_levels; // the levels 1..num_short_levels
-    static constexpr uint64_t num_short_levels = 2;
-    std::vector<uint64_t> single_packed; // the packed patterns of single_length_level, in forward order
-    std::vector<uint64_t> single_packed_rev; // the packed reversed patterns of single_length_level, in reverse order
-    uint64_t single_len = 0; // length of the patterns of single_length_level
-    std::vector<uint64_t> parent_packed(1, 0); // the packed patterns of the previous level, in forward order
-    std::vector<uint64_t> parent_packed_rev(1, 0); // the packed reversed patterns of the previous level, in forward order
     // [0..num_parents-1] parent_perm[i] = entry in reverse order of the i-th entry in forward order of the previous level
     no_init_vector<uint32_t> parent_perm(1, 0);
-    constexpr uint64_t word_bits = 8 * sizeof(uint64_t);
-    const uint64_t max_single_len = sigma < 2 ? word_bits
-        : uint64_t(double(word_bits - 1) / std::log2(double(sigma)));
-
-    // sigma^(len-1), the factor of the symbol of a primary extension in a packed pattern
-    uint64_t sigma_pow = 1;
 
     for (uint64_t len = 1;; len++) {
         uint64_t num_parents = _context_tables.num_entries(len - 1);
         if (used >= budget) break;
 
-        // maximum number of entries of the level, such that the level fits into the available bytes (budget in the
-        // single-length mode, else budget - used) and the memory used to build it is at most 16 * budget bytes
+        // maximum number of entries of the level, such that the level fits into the available budget - used bytes and
+        // the memory used to build it is at most 16 * budget bytes
         uint64_t max_entries = std::min<uint64_t>({
-            (single_length ? budget : budget - used) / bytes_per_entry,
+            (budget - used) / bytes_per_entry,
             (16 * budget) / bytes_per_row,
             uint64_t(no_ctx_entry) - 1 });
 
         // the level has at least num_parents - 1 entries; stop if their estimated size exceeds the available bytes
-        if (last_bytes_per_entry > 0 && 0.95 * double(num_parents - 1) * last_bytes_per_entry >
-                double(single_length ? budget : budget - used)) break;
+        if (last_bytes_per_entry > 0 && 0.95 * double(num_parents - 1) * last_bytes_per_entry > double(budget - used))
+            break;
 
         // 1. extend the parents in the primary direction
 
@@ -306,19 +285,15 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
         std::vector<uint64_t> primary_keys;
         // [0..num_entries-1] the key parent * sigma + sym of the secondary direction of each entry in forward order
         std::vector<uint64_t> secondary_keys;
-        std::vector<uint64_t> packed; // [0..num_entries-1] the packed patterns in forward order (single-length mode)
-        std::vector<uint64_t> packed_rev; // [0..num_entries-1] the packed reversed patterns in forward order (single-length mode)
         std::vector<uint64_t> sample_marks; // the entries (in forward order) whose interval contains no SA-sample
         std::vector<uint64_t> beg_R_vals; // [0..num_entries-1] the left limits of the intervals in the suffix array of T^R
         std::vector<uint64_t> width; // [0..num_entries-1] e - b of each interval
         std::vector<sample_info_pack_t> kept_smpl; // the SA-samples of the entries in sample_marks
         beg_vals.reserve(num_entries + 1);
         primary_keys.reserve(num_entries);
-        if (single_length) packed.reserve(num_entries);
 
         beg_R_vals.reserve(num_entries);
         width.reserve(num_entries);
-        if (single_length) packed_rev.reserve(num_entries);
 
         /* the right limit of an interval is stored only if the next interval does not start at the next
            position (see order_t::end_exceptions) */
@@ -335,7 +310,6 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
 
                 beg_R_vals.emplace_back(row.b_R);
                 width.emplace_back(row.e - row.b);
-                if (single_length) packed_rev.emplace_back(parent_packed_rev[row.parent] * sigma + sym);
 
                 if constexpr (supports_locate && qs == LOCATE) {
                     if (row.stores_sample) [[unlikely]] {
@@ -346,7 +320,6 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
 
                 beg_vals.emplace_back(row.b);
                 primary_keys.emplace_back(sym * num_parents + row.parent);
-                if (single_length) packed.emplace_back(sym * sigma_pow + parent_packed[row.parent]);
             }
 
             bucket[sym] = std::vector<context_table_row_t>();
@@ -370,51 +343,47 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
         /* extending the parents in forward order with each symbol in the secondary direction yields the entries of
            the level in forward order; if the interval of an extension differs from the interval of the entry, no
            keys of the secondary direction are stored */
-        if (!single_length) {
-            secondary_keys.reserve(num_entries);
-            bool ordered = true;
+        secondary_keys.reserve(num_entries);
+        bool ordered = true;
 
-            // the keys and the left limits of the extensions of chunk c of a round
-            std::vector<std::vector<uint64_t>> sec_chunk_keys(p);
-            std::vector<std::vector<uint64_t>> sec_chunk_begs(p);
+        // the keys and the left limits of the extensions of chunk c of a round
+        std::vector<std::vector<uint64_t>> sec_chunk_keys(p);
+        std::vector<std::vector<uint64_t>> sec_chunk_begs(p);
 
-            extend_level_parents<secondary_dir>(len, num_parents, parent_perm, round_parents, p,
-                [&](uint64_t c) { sec_chunk_keys[c].clear(); sec_chunk_begs[c].clear(); },
-                [&](uint64_t c, uint64_t parent, uint64_t sym, ctx_t child) {
-                    sec_chunk_keys[c].emplace_back(parent * sigma + sym);
-                    sec_chunk_begs[c].emplace_back(child.b);
-                },
-                [&](uint64_t chunks) {
-                    // compare the extensions with the entries in forward order
-                    for (uint64_t c = 0; c < chunks && ordered; c++) {
-                        for (uint64_t k = 0; k < sec_chunk_keys[c].size(); k++) {
-                            if (secondary_keys.size() >= num_entries || beg_vals[secondary_keys.size()] != sec_chunk_begs[c][k]) [[unlikely]] {
-                                ordered = false;
-                                break;
-                            }
-
-                            secondary_keys.emplace_back(sec_chunk_keys[c][k]);
+        extend_level_parents<secondary_dir>(len, num_parents, parent_perm, round_parents, p,
+            [&](uint64_t c) { sec_chunk_keys[c].clear(); sec_chunk_begs[c].clear(); },
+            [&](uint64_t c, uint64_t parent, uint64_t sym, ctx_t child) {
+                sec_chunk_keys[c].emplace_back(parent * sigma + sym);
+                sec_chunk_begs[c].emplace_back(child.b);
+            },
+            [&](uint64_t chunks) {
+                // compare the extensions with the entries in forward order
+                for (uint64_t c = 0; c < chunks && ordered; c++) {
+                    for (uint64_t k = 0; k < sec_chunk_keys[c].size(); k++) {
+                        if (secondary_keys.size() >= num_entries || beg_vals[secondary_keys.size()] != sec_chunk_begs[c][k]) [[unlikely]] {
+                            ordered = false;
+                            break;
                         }
+
+                        secondary_keys.emplace_back(sec_chunk_keys[c][k]);
                     }
+                }
 
-                    return ordered;
-                });
+                return ordered;
+            });
 
-            sec_chunk_keys = std::vector<std::vector<uint64_t>>();
-            sec_chunk_begs = std::vector<std::vector<uint64_t>>();
-            if (!ordered || secondary_keys.size() != num_entries) secondary_keys = std::vector<uint64_t>();
-            else fwd.secondary_keys = rank_select_set(secondary_keys, sigma * num_parents + 1, p);
-        }
+        sec_chunk_keys = std::vector<std::vector<uint64_t>>();
+        sec_chunk_begs = std::vector<std::vector<uint64_t>>();
+        if (!ordered || secondary_keys.size() != num_entries) secondary_keys = std::vector<uint64_t>();
+        else fwd.secondary_keys = rank_select_set(secondary_keys, sigma * num_parents + 1, p);
 
         fwd.beg = increasing_positions(beg_vals);
         beg_vals = std::vector<uint64_t>();
 
         // 4. the level in reverse order, i.e., sorted by the left limits of the intervals in the suffix array of T^R
         no_init_vector<uint32_t> perm; // [0..num_entries-1] perm[i] = entry in reverse order of the i-th entry in forward order
-        std::vector<uint64_t> packed_rev_sorted; // packed_rev in reverse order
 
-        build_reverse_order(lvl, beg_R_vals, width, primary_keys, secondary_keys, parent_perm, num_parents,
-            packed_rev, perm, packed_rev_sorted, p);
+        build_reverse_order(lvl, beg_R_vals, width, primary_keys, secondary_keys, parent_perm, num_parents, perm, p);
 
         secondary_keys = std::vector<uint64_t>();
         primary_keys = std::vector<uint64_t>();
@@ -431,54 +400,12 @@ void move_rb<support>::build_context_tables(double share, uint64_t base,
         }
 
         const uint64_t lvl_bytes = lvl.size_in_bytes();
-        if (!single_length && used + lvl_bytes > budget) break;
+        if (used + lvl_bytes > budget) break;
         used += lvl_bytes;
         last_bytes_per_entry = double(lvl_bytes) / double(num_entries);
-        sigma_pow *= sigma;
-
-        if (single_length) {
-            // each level with len > num_short_levels replaces the previous single_length_level
-            if (len > num_short_levels) {
-                single_length_level = lvl;
-                single_packed = packed;
-                single_packed_rev = packed_rev_sorted;
-                single_len = len;
-            }
-
-            parent_packed = std::move(packed);
-            parent_packed_rev = std::move(packed_rev);
-            parent_perm = std::move(perm);
-            if (len <= num_short_levels) short_levels.emplace_back(lvl);
-            _context_tables.push_level(std::move(lvl));
-            if (len >= max_single_len) break;
-            continue;
-        }
 
         parent_perm = std::move(perm);
         _context_tables.push_level(std::move(lvl));
-    }
-
-    if (single_length) {
-        // the tables of the single-length mode: the levels 1..num_short_levels and single_length_level
-        _context_tables.clear();
-        _context_tables.set_alphabet_size(sigma);
-
-        if (single_len == 0 || short_levels.empty()) return;
-
-        for (auto& l : short_levels) _context_tables.push_level(std::move(l));
-        _context_tables.set_symbol_entries(std::move(entry_of_symbol));
-
-        // replace the keys of single_length_level by the packed patterns (see context_tables::single_len)
-        single_length_level.orders[_forward_order].secondary_keys = rank_select_set();
-        single_length_level.orders[_forward_order].primary_keys = rank_select_set(single_packed, single_packed.back() + 1, p);
-        single_length_level.orders[_reverse_order].secondary_keys = rank_select_set();
-
-        single_length_level.orders[_reverse_order].primary_keys =
-            rank_select_set(single_packed_rev, single_packed_rev.back() + 1, p);
-
-        _context_tables.set_single_length(single_len);
-        _context_tables.push_level(std::move(single_length_level));
-        return;
     }
 
     if (_context_tables.empty()) return;

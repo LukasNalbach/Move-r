@@ -42,8 +42,9 @@ The submodules used by the library are [string-utils](https://github.com/LukasNa
 sorting, bit vectors; it includes sdsl-lite, libsais, ips4o, ips2ra, gtl, emhash, sux, malloc_count and googletest),
 [move-data-structure](https://github.com/LukasNalbach/move-data-structure) (the move data structure),
 [rlz-ref](https://github.com/LukasNalbach/rlz-ref) (the RLZ of the differential suffix array),
-[pfp-rlbwt](https://github.com/LukasNalbach/pfp-rlbwt) (the run-length encoded BWT with prefix-free parsing) and
-[sparse-map](https://github.com/Tessil/sparse-map).
+[pfp-rlbwt](https://github.com/LukasNalbach/pfp-rlbwt) (the run-length encoded BWT with prefix-free parsing),
+[sparse-map](https://github.com/Tessil/sparse-map) and [libdeflate](https://github.com/ebiggers/libdeflate) (the
+compression of the BAM output).
 
 ### CMake options
 
@@ -148,11 +149,12 @@ directory `MOVE_R_TMPDIR` (default: the temporary directory of the system).
   index size. For a FASTA input, `-docs-per-file` works as for move-r (with `locate-move` or `locate-rlzsa`).
   `move-rb build -s locate-move genome.fa`
 - **count**, **locate**: count or locate the occurrences of patterns with at most `-k` errors (`-d hamming` or
-  `-d edit`, with a search scheme `-scheme`; locate: index with a support that locates all occurrences); with `-sam`
-  and `-paf`, locate aligns reads against a FASTA index, and with `-docs` it writes the documents of each pattern (the
-  FASTA records, or the input files with `move-rb build -docs-per-file`) instead of its occurrences. Without a
+  `-d edit`, with a search scheme `-scheme`; locate: index with a support that locates all occurrences); with `-sam`,
+  `-bam`, `-paf` and `-bed`, locate aligns reads against a FASTA index (`-tags`, `-no-cigar` and `-no-seq` select the
+  contents of the records and `-bam-level` the compression), and with `-docs` it writes the documents of each pattern
+  (the FASTA records, or the input files with `move-rb build -docs-per-file`) instead of its occurrences. Without a
   patterns file, the patterns are read interactively.
-  `move-rb locate -k 2 -d edit -sam reads.sam genome.fa.move-rb-locate reads.fq`
+  `move-rb locate -k 2 -d edit -bam reads.bam genome.fa.move-rb-locate reads.fq`
 - **revert**, **extract-sa**, **extract-bwt**, **extract-rlbwt**: as for move-r; `-rev` for the reversed text.
   `move-rb extract-bwt -rev genome.fa.move-rb-locate genome.bwt-rev`
 - **mems**, **match-stats**, **docs**: as for move-r, with every support (mems with the options of move-r mems;
@@ -164,25 +166,26 @@ directory `MOVE_R_TMPDIR` (default: the temporary directory of the system).
 
 By default, `count` and `locate` report the occurrences whose alignment has at most `k` errors, where each
 substitution, insertion and deletion has cost 1. The following options state a different error model; all occurrences
-of the query are reported. In a rule, `<ops>` consists of the letters `s` (substitution), `i` (insertion: a pattern symbol absent
-from the text), `d` (deletion: a text symbol absent from the pattern) and `o` (opening a gap, at the first operation of
-the gap), and `<range>` is `<a>:<b>`, `<a>:`, `:<b>` or `<i>`, positions of the pattern, where negative values count from
-the end (`-3:` are the last three positions).
+of the query are reported. In a rule, `<ops>` is a comma-separated list of `s` (substitution), `i` (insertion: a pattern
+symbol absent from the text), `d` (deletion: a text symbol absent from the pattern), `oi` (opening a gap of insertions),
+`od` (opening a gap of deletions) and `o` (both openings; a gap opens at its first operation), for example `s,i,d`, and
+`<range>` is `<a>:<b>`, `<a>:`, `:<b>` or `<i>`, positions of the pattern, where negative values count from the end
+(`-3:` are the last three positions).
 
 | Option | Default | Description |
 |---|---|---|
 | `-d <distance>` | `hamming` | `hamming` or `edit` |
-| `-cost <ops>=<cost>[@<range>][/<from>,<to>]` | 1 per error, opening a gap 0 | the cost of these operations in the range, for substitutions optionally only of a pattern symbol in `<from>` by a text symbol in `<to>`; `inf` forbids them, and a later rule overrides an earlier one |
-| `-max-ops <ops>=<n>[@<range>]` | none | at most `n` of these operations in the range |
+| `-cost <ops>=<cost>[@<range>][/<from>,<to>]` | 1 per error, opening a gap 0 | the cost of these operations in the range, optionally only for a pattern symbol in `<from>` (`s`, `i`, `oi`) and a text symbol in `<to>` (`s`, `d`, `od`); `inf` forbids them, and a later rule overrides an earlier one |
+| `-max-ops <ops>=<n>[@<range>][/<from>,<to>]` | none | at most `n` of these operations in the range, with the symbols as for `-cost` |
 | `-exact <range>` | none | no errors in the range |
 | `-match <from>,<to>[@<range>]` | none | a pattern symbol in `<from>` also matches the text symbols in `<to>`, but not vice versa |
 | `-score <score>` | none | `cfd`, `mit` or a file with one line `<position> <pattern symbol> <text symbol> <factor>` per substitution, `<position> <pattern symbol> - <factor>` per insertion and `<position> - <text symbol> <factor>` per deletion before the pattern symbol at `<position>` (positions start at 0): a score in [0, 1] that multiplies one factor per substitution and, with `-d edit`, one per insertion and per deletion; an operation that no factor applies to is not allowed. `cfd` has the factors of insertions and deletions of [Doench et al., Supplementary Table 19](https://doi.org/10.1038/nbt.3437); `mit` has factors only of substitutions and needs `-d hamming`. |
-| `-min-score <score>` | none | with `-score`, report the occurrences whose score is at least this; with insertions and deletions, the score of an occurrence is the largest score of its alignments. Outside `-crispr`, this also sets the search cost bound, and with `-d edit`, a factor of an insertion or a deletion must be at most this threshold to the power of 1/682. |
+| `-min-score <score>` | none | with `-score`, report the occurrences whose score is at least this; with insertions and deletions, the score of an occurrence is the largest score of its alignments. `-sam`, `-bam` and `-paf` write the score of the reported alignment in the tag `sc`, and `-bed` writes 1000 times this score. Outside `-crispr`, this also sets the search cost bound, and with `-d edit`, a factor of an insertion or a deletion must be at most this threshold to the power of 1/682. |
 | `-iupac` | off | an IUPAC code in a pattern matches each of its bases and each IUPAC code of the text that stands only for such bases (`R` matches `A`, `G` and `R`, `N` matches every base and every code); otherwise, an IUPAC code matches only itself |
 | `-qual` | off | for FASTQ patterns, the cost of substituting a pattern symbol is its Phred quality |
 | `-rules <file>` | none | one line `<name> <rules>` per pattern, with further rules for this pattern |
 | `-tau <cost>` | `auto` | substitutions of lower cost are not counted as errors by the search scheme |
-| `-no-revcompl` | off | with `-sam`, `-paf`, `-bed` or `-strings`, do not also search the reverse complement of each pattern |
+| `-no-revcompl` | off | with `-sam`, `-bam`, `-paf`, `-bed` or `-strings`, do not also search the reverse complement of each pattern |
 
 For CRISPR off-target search, `-crispr <s>,<b>` is a short form of these options: the patterns are guides without the PAM, and
 an occurrence has at most `<s>` mismatches, `<b>` inserted and `<b>` deleted symbols. With bulges, one occurrence is
@@ -214,7 +217,7 @@ Examples:
 - at most 2 mismatches in the 12 positions before the suffix and at most 4 in total:
   `move-rb locate -iupac -exact -3: -k 4 -max-ops s=2@-15:-3 -bed sites.bed genome.fa.move-rb-locate guides.fa`
 - one gap of at most two symbols and at most 2 mismatches:
-  `move-rb locate -d edit -k 4 -max-ops s=2 -max-ops o=1 -max-ops id=2 -paf out.paf genome.fa.move-rb-locate reads.fa`
+  `move-rb locate -d edit -k 4 -max-ops s=2 -max-ops o=1 -max-ops i,d=2 -paf out.paf genome.fa.move-rb-locate reads.fa`
 - bisulfite-converted reads, in which a `T` of the read also matches a `C` of the genome:
   `move-rb locate -match T,C -d edit -k 3 -sam out.sam genome.fa.move-rb-locate reads.fq`
 - substitution costs per position and symbol pair (a score as a sum of costs):

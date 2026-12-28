@@ -127,6 +127,9 @@ class move_rb {
     // true <=> M_Phi and M_Phi_inv of the forward index are stored in the index
     static constexpr bool has_mphi = move_r_fwd_t::has_mphi;
 
+    // true <=> the occurrences are decoded with M_Phi_inv and M_Phi (see phi_strands), not from a compressed suffix array
+    static constexpr bool locates_with_phi = supports_multiple_locate && !stores_SA_pos;
+
     // true <=> _SA_pos is stored
     static constexpr bool has_SA_pos = supports_locate && stores_SA_pos;
 
@@ -507,15 +510,13 @@ protected:
      * @param secondary_keys [0..num_entries-1] the key parent * sigma + sym of each entry in forward order, or empty
      * @param parent_perm see extend_level_parents
      * @param num_parents the number of entries of the previous level
-     * @param packed_rev [0..num_entries-1] the packed reversed pattern of each entry in forward order, or empty
      * @param perm output, [0..num_entries-1] the entry in reverse order of each entry in forward order
-     * @param packed_rev_sorted output, packed_rev in reverse order
      * @param p number of threads to use
      */
     void build_reverse_order(::context_tables::level_t& lvl, std::vector<uint64_t>& beg_R,
         std::vector<uint64_t>& width, const std::vector<uint64_t>& primary_keys, const std::vector<uint64_t>& secondary_keys,
-        const no_init_vector<uint32_t>& parent_perm, uint64_t num_parents, const std::vector<uint64_t>& packed_rev,
-        no_init_vector<uint32_t>& perm, std::vector<uint64_t>& packed_rev_sorted, uint64_t p) const;
+        const no_init_vector<uint32_t>& parent_perm, uint64_t num_parents, no_init_vector<uint32_t>& perm,
+        uint64_t p) const;
 
     // ############################# CONSTRUCTORS #############################
 
@@ -571,9 +572,6 @@ public:
 
     // returns the maximum pattern length, for which the contexts of all patterns are stored (0 <=> none are stored)
     inline uint64_t context_tables_max_length() const { return _context_tables.max_length(); }
-
-    // returns the pattern length of the single-length table (0 if there is none, see context_tables)
-    inline uint64_t context_tables_single_length() const { return _context_tables.single_length(); }
 
     // returns " (forward)" resp. " (backward)" for log messages
     template <direction_t dir>
@@ -717,8 +715,9 @@ public:
         uint64_t e_, uint64_t b_R_, uint64_t e_R_) const;
 
     /**
-     * @brief returns the search context of P; the search of P from right to left starts at a context stored in
-     *        the context tables, if there is one (see table_context_of)
+     * @brief returns the search context of P; the search extends the empty pattern by the symbols of P from right to
+     *        left, and reads the contexts of the suffixes of at most context_tables_max_length() symbols from the
+     *        context tables
      * @tparam query_support whether the returned context supports COUNT or LOCATE queries
      * @param P the pattern
      * @param occurs is set to whether P occurs in the input
@@ -743,22 +742,6 @@ public:
     apm_context_t<query_support> apm_context_of(const pat_t& P, bool& occurs) const
     { return context_of<query_support>(P, occurs); }
 
-    /**
-     * @brief returns the search context of the last single_length() symbols of P from the single-length
-     *        context table (see context_tables::single_len); a search of P can start at this context
-     * @tparam query_support whether the returned context supports COUNT or LOCATE queries
-     * @param P the pattern
-     * @param matched is set to the length of the pattern of the returned context; 0, if there is no
-     *        single-length table, P is shorter than single_length() or the symbols do not occur in the input
-     * @return the search context (the context of the empty pattern, if matched = 0)
-     */
-    template <query_support_t query_support, typename pat_t>
-        requires(!move_r_is_pattern_view<std::remove_cvref_t<pat_t>>)
-    search_context_t<query_support> table_context_of(const pat_t& P, uint64_t& matched) const
-    { return table_context_of<query_support>(move_r_pattern_view_t<pat_t>(P), matched); }
-
-    template <query_support_t query_support, typename sym_t>
-    search_context_t<query_support> table_context_of(move_r_pattern_view<sym_t> P, uint64_t& matched) const;
 
     /* counts the occurrences of a NUL-terminated pattern with at most k mismatches (Hamming distance); as a template,
        it is not instantiated with the class (see src/instantiations.cpp) */
@@ -910,11 +893,9 @@ public:
      *        completely); a search can then start at a stored context
      * @param share maximum size of the serialized tables as a fraction of base (0: the tables are deleted)
      * @param base size in bytes that share refers to (0: the size of the serialized index)
-     * @param single_length true <=> store only the short patterns and the patterns of the maximum length
-     *        that fits into share * base bytes, the latter with the pattern as the key (see context_tables)
      * @param p number of threads to use
      */
-    void build_context_tables(double share, uint64_t base = 0, bool single_length = false, uint64_t p = 1);
+    void build_context_tables(double share, uint64_t base = 0, uint64_t p = 1);
 
     // ############################# SERIALIZATION METHODS #############################
 

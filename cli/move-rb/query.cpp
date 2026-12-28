@@ -89,7 +89,7 @@ void print_help(std::ostream& out)
     h.option("<index_file>", "", locate ? "an index built with move-rb build (not with -s count)"
         : "an index built with move-rb build");
     h.option("<patterns_file>", "", patterns_file_help
-        + (locate ? " (with -sam, the name of a pattern becomes QNAME and its FASTQ qualities become QUAL)" : "")
+        + (locate ? " (with -sam or -bam, the name of a pattern becomes QNAME and its FASTQ qualities become QUAL)" : "")
         + "; without it, the queries are read from stdin (see below)");
 
     if (locate) {

@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <data_structures/fasta_sequence_data.hpp>
@@ -121,6 +122,28 @@ inline void print_reverse_complement_patterns_option(help_printer& h)
 
 // ############################# SAM #############################
 
+// the first line of the header of a SAM file
+inline constexpr std::string_view sam_version_line = "@HD\tVN:1.6\tSO:unsorted\n";
+
+/**
+ * @brief writes the line @SQ of a sequence of the header of a SAM file
+ * @tparam out_t type of the output (an output stream or a string_appender)
+ * @param out the output
+ * @param sequences the sequences of the text
+ * @param i the index of the sequence
+ */
+template <typename out_t>
+void append_sam_sequence_line(out_t& out, const fasta_sequence_data& sequences, uint64_t i)
+{
+    out << "@SQ\tSN:" << sequences.sequence_name(i) << "\tLN:" << sequences.sequence_length(i) << '\n';
+}
+
+// returns the program line of the header of a SAM file (see write_sam_header)
+inline std::string sam_program_line(const std::string& tool, const std::string& command_line)
+{
+    return "@PG\tID:" + tool + "\tPN:" + tool + "\tCL:" + command_line + '\n';
+}
+
 /**
  * @brief writes the header of a SAM file: the version, one line @SQ per sequence and the program line
  * @param out the SAM file
@@ -131,10 +154,9 @@ inline void print_reverse_complement_patterns_option(help_printer& h)
 inline void write_sam_header(std::ostream& out, const fasta_sequence_data& sequences, const std::string& tool,
     const std::string& command_line)
 {
-    out << "@HD\tVN:1.6\tSO:unsorted\n";
-    for (uint64_t i = 0; i < sequences.num_sequences(); i++)
-        out << "@SQ\tSN:" << sequences.sequence_name(i) << "\tLN:" << sequences.sequence_length(i) << '\n';
-    out << "@PG\tID:" << tool << "\tPN:" << tool << "\tCL:" << command_line << '\n';
+    out << sam_version_line;
+    for (uint64_t i = 0; i < sequences.num_sequences(); i++) append_sam_sequence_line(out, sequences, i);
+    out << sam_program_line(tool, command_line);
 }
 
 /**

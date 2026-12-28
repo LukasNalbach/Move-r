@@ -174,6 +174,10 @@ void move_r<support>::construction::build_rlbwt_pfp()
         }
     }
 
+    // the prefix-free parsing of T^R follows from that of T (see move_r_params::pfp_reversed_parsing_file)
+    const bool shares_parsing = params.mode == _pfp && !params.pfp_reversed_parsing_file.empty();
+    const bool from_parsing = shares_parsing && reversed && std::filesystem::exists(params.pfp_reversed_parsing_file);
+    if (shares_parsing && !reversed) prm.reversed_parsing_file = params.pfp_reversed_parsing_file;
     std::unique_ptr<pfp_rlbwt::text_source<uint8_t>> text;
 
     if (!byte_alphabet) {
@@ -182,6 +186,8 @@ void move_r<support>::construction::build_rlbwt_pfp()
             int_alphabet->map_text(T_inp, n, p);
             release_int_alphabet();
         }
+    } else if (from_parsing) {
+        // the text is not read
     } else if (!file_input()) {
         text = std::make_unique<pfp_rlbwt::memory_source<uint8_t>>((const uint8_t*) T_inp.data(), n - 1, reversed);
     } else if (params.fasta.text_len != 0) {
@@ -203,8 +209,11 @@ void move_r<support>::construction::build_rlbwt_pfp()
                 .width = inp_width,
                 .length = n - 1,
                 .alphabet = file_input() ? int_alphabet.get() : nullptr,
-                .max_symbol = idx.sigma - 1 }, min_mapped_symbol() - 1, reversed, output_prefix, prm);
+                .max_symbol = idx.sigma - 1 }, min_mapped_symbol() - 1, reversed, output_prefix, prm,
+                from_parsing ? params.pfp_reversed_parsing_file : std::string());
             release_int_alphabet();
+        } else if (from_parsing) {
+            pfp_rlbwt::build_reversed<uint8_t>(params.pfp_reversed_parsing_file, output_prefix, prm);
         } else {
             pfp_rlbwt::build(*text, output_prefix, prm);
         }

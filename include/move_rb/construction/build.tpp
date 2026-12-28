@@ -99,6 +99,19 @@ struct move_rb<support>::build_state_t {
     uint64_t* caller_peak = nullptr; // the peak memory usage variable of the caller (see move_r_params)
     uint64_t peak_memory_usage = 0; // peak memory usage of the sub-indexes and of build in bytes
 
+    /**
+     * @brief returns the path of the pfp cache of T (dir = LEFT) or T^R (dir = RIGHT, see move_r::pfp_cache_path); empty
+     *        without caches (see move_r_params::pfp_cache)
+     */
+    template <direction_t dir>
+    std::string pfp_cache_file() const
+    {
+        if (!params.pfp_cache) return "";
+        const std::string& base = params.pfp_cache_base.empty() ? input_file_name : params.pfp_cache_base;
+        if constexpr (dir == LEFT) return move_r_fwd_t::pfp_cache_path(base, params.mode);
+        else return move_r_bwd_t::pfp_cache_path(base, params.mode, true);
+    }
+
     // ends the current phase (see log_phase_end) and writes live_<phase> (see measurement_phase), the size of the
     // index in bytes at the end of the phase, to the measurement file
     void finish_phase(const std::string& key)
@@ -164,14 +177,7 @@ void move_rb<support>::build(
     std::vector<std::string> dropped_at_end; // the input file and the caches of the RLBWT, at the end
     std::vector<std::string> dropped_slowly; // the input file and the caches of the RLBWT, every 5 s
 
-    // the pfp caches of T and T^R (see move_r::pfp_cache_path); empty without caches (see move_r_params::pfp_cache)
-    const std::string cache_base = st.params.pfp_cache_base.empty() ? st.input_file_name : st.params.pfp_cache_base;
-    const std::string cache_fwd = st.params.pfp_cache
-        ? move_r_fwd_t::pfp_cache_path(cache_base, st.params.mode) : std::string();
-    const std::string cache_bwd = st.params.pfp_cache
-        ? move_r_bwd_t::pfp_cache_path(cache_base, st.params.mode, true) : std::string();
-
-    for (const std::string& file : { st.input_file_name, cache_fwd, cache_bwd }) {
+    for (const std::string& file : { st.input_file_name, st.template pfp_cache_file<LEFT>(), st.template pfp_cache_file<RIGHT>() }) {
         if (file.empty()) continue;
         dropped_at_end.emplace_back(file);
         dropped_slowly.emplace_back(file);
@@ -293,12 +299,8 @@ void move_rb<support>::build_byte_alphabet(build_state_t& st)
     } else if (st.pfp) {
         // read the symbol frequencies and the alphabet maps from the pfp caches, if they exist (see
         // read_alphabet_from_pfp_cache)
-        const std::string cache_base = st.params.pfp_cache_base.empty() ? st.input_file_name
-            : st.params.pfp_cache_base;
-        const std::string cache_fwd = st.params.pfp_cache
-            ? move_r_fwd_t::pfp_cache_path(cache_base, st.params.mode) : std::string();
-        const std::string cache_bwd = st.params.pfp_cache
-            ? move_r_bwd_t::pfp_cache_path(cache_base, st.params.mode, true) : std::string();
+        const std::string cache_fwd = st.template pfp_cache_file<LEFT>();
+        const std::string cache_bwd = st.template pfp_cache_file<RIGHT>();
         std::vector<uint64_t> cache_freq;
 
         if (!cache_fwd.empty() && std::filesystem::exists(cache_fwd)) {
@@ -486,6 +488,14 @@ void move_rb<support>::build_sub_indexes(build_state_t& st)
     sub_params.measurement_key_suffix = "_fwd";
     sub_params.sample_run_ends = supports_locate;
 
+    // the backward index computes the prefix-free parsing of T^R from that of T, unless its RLBWT is read from the cache
+    if (st.params.mode == _pfp) {
+        const std::string cache_bwd = st.template pfp_cache_file<RIGHT>();
+
+        if (cache_bwd.empty() || st.ignore_cache_bwd || !std::filesystem::exists(cache_bwd))
+            sub_params.pfp_reversed_parsing_file = st.prefix_tmp_files + ".parsing_bwd";
+    }
+
     try {
         const bool fasta_once = sub_params.fasta.read_once != nullptr && sub_params.fasta.text_len == 0;
         idx_fwd = move_r_fwd_t(input, sub_params);
@@ -529,6 +539,7 @@ void move_rb<support>::build_sub_indexes(build_state_t& st)
         if (!st.map_file_name.empty()) std::filesystem::remove(st.map_file_name);
     } catch (...) {
         std::error_code ec;
+        if (!sub_params.pfp_reversed_parsing_file.empty()) std::filesystem::remove(sub_params.pfp_reversed_parsing_file, ec);
         if (st.reads_input_file && !st.file_input) remove_temporary_input(st.input_file_name);
         if (!st.idx_fwd_file_name.empty()) std::filesystem::remove(st.idx_fwd_file_name, ec);
         if (!st.map_file_name.empty()) std::filesystem::remove(st.map_file_name, ec);
@@ -731,8 +742,7 @@ void move_rb<support>::build_context_tables_phase(build_state_t& st)
 
     // one line with the lengths of the tables, e.g. "building the context tables (up to length 10, 68.75 bits/ctx)"
     log_phase_start(st.log, st.time, "");
-    build_context_tables(st.params.context_table_share, index_size,
-        st.params.context_tables_single_length, st.p);
+    build_context_tables(st.params.context_table_share, index_size, st.p);
     st.finish_grouped_phase("building the context tables (" + context_tables_summary() + ")",
         "time_build_context_tables");
 

@@ -27,7 +27,7 @@
 /**
  * @file test-edit-distance-matrix.cpp
  * @brief fuzz tests of edit_distance_matrix, of the bounded edit distance, of the CIGARs and of locating with edit
- *        distance
+ *        distance; a test of the choice between the searches of a scheme and the anchored search
  */
 
 #include <random>
@@ -324,4 +324,20 @@ TEST(test_edit_distance_matrix, locate)
     run_fuzz("edit-distance-matrix", { { "locate", [](uint64_t i) {
         for_random_input_type(i, [](auto& input) { verify_locate_edit_dist(input, gen); }); }, true } },
         fuzz_iterations(num_iterations_locate), &max_input_size, min_fuzz_input_size);
+}
+
+// the choice between the searches of a scheme and the anchored search (see apm_runs_anchored_search)
+TEST(test_edit_distance_matrix, anchored_search_rule)
+{
+    // four searches: the smaller one of the two middle values is compared
+    EXPECT_FALSE(apm_runs_anchored_search(100, { 10, 20, 1000, 2000 }, 40, 4, OWN_SYMBOLS));
+    EXPECT_TRUE(apm_runs_anchored_search(10, { 10, 20, 1000, 2000 }, 40, 4, OWN_SYMBOLS));
+    // three searches, with at least and with fewer than apm_short_part_length positions per part
+    EXPECT_FALSE(apm_runs_anchored_search(60, { 10, 100, 1000 }, 30, 3, OWN_SYMBOLS));
+    EXPECT_TRUE(apm_runs_anchored_search(50, { 10, 100, 1000 }, 30, 3, OWN_SYMBOLS));
+    EXPECT_TRUE(apm_runs_anchored_search(200, { 10, 100, 1000 }, 8, 3, OWN_SYMBOLS));
+    EXPECT_FALSE(apm_runs_anchored_search(201, { 10, 100, 1000 }, 8, 3, OWN_SYMBOLS));
+    // with free symbols, the sum is compared
+    EXPECT_TRUE(apm_runs_anchored_search(832, { 10, 100, 1000 }, 30, 3, FREE_SYMBOLS));
+    EXPECT_FALSE(apm_runs_anchored_search(833, { 10, 100, 1000 }, 30, 3, FREE_SYMBOLS));
 }

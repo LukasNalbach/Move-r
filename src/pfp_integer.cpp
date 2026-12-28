@@ -103,8 +103,13 @@ void integer_source<sym_t>::reader_t::read(uint64_t pos, uint64_t len, sym_t* ds
 
 template <typename sym_t>
 void build(const pfp_integer_text_t& input, uint64_t offset, bool reverse, const std::string& prefix,
-    const pfp_rlbwt::params& prm)
+    const pfp_rlbwt::params& prm, const std::string& parsing_file)
 {
+    if (!parsing_file.empty()) {
+        pfp_rlbwt::build_reversed<sym_t>(parsing_file, prefix, prm);
+        return;
+    }
+
     const integer_source<sym_t> text(input, offset, reverse);
     pfp_rlbwt::build(text, prefix, prm);
 }
@@ -112,11 +117,11 @@ void build(const pfp_integer_text_t& input, uint64_t offset, bool reverse, const
 } // namespace
 
 void build_rlbwt_pfp_integer(const pfp_integer_text_t& input, uint64_t offset, bool reverse,
-    const std::string& prefix, const pfp_rlbwt::params& prm)
+    const std::string& prefix, const pfp_rlbwt::params& prm, const std::string& parsing_file)
 {
     // the symbol type of pfp-rlbwt with the fewest bytes that hold the largest symbol
     switch (byte_width(input.max_symbol + offset)) {
-        #define MOVE_R_PFP_SYMBOL_CASE(sym_t) case sizeof(sym_t): build<sym_t>(input, offset, reverse, prefix, prm); break;
+        #define MOVE_R_PFP_SYMBOL_CASE(sym_t) case sizeof(sym_t): build<sym_t>(input, offset, reverse, prefix, prm, parsing_file); break;
         STRING_UTILS_FOR_EACH_SYMBOL_TYPE(MOVE_R_PFP_SYMBOL_CASE)
         #undef MOVE_R_PFP_SYMBOL_CASE
     }

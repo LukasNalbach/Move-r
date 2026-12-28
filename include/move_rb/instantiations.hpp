@@ -64,13 +64,12 @@
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, build_SA_pos, __VA_ARGS__) \
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, restore_input, __VA_ARGS__) \
     MOVE_R_MOVE_RB_BUILD_STEP(prefix, build_context_tables_phase, __VA_ARGS__) \
-    prefix template void move_rb<__VA_ARGS__>::build_context_tables(double, uint64_t, bool, uint64_t); \
+    prefix template void move_rb<__VA_ARGS__>::build_context_tables(double, uint64_t, uint64_t); \
     prefix template void move_rb<__VA_ARGS__>::build_level_samples(::context_tables::level_t&, \
         const std::vector<move_rb<__VA_ARGS__>::sample_info_pack_t>&); \
     prefix template void move_rb<__VA_ARGS__>::build_reverse_order(::context_tables::level_t&, \
         std::vector<uint64_t>&, std::vector<uint64_t>&, const std::vector<uint64_t>&, const std::vector<uint64_t>&, \
-        const no_init_vector<uint32_t>&, uint64_t, const std::vector<uint64_t>&, no_init_vector<uint32_t>&, \
-        std::vector<uint64_t>&, uint64_t) const;
+        const no_init_vector<uint32_t>&, uint64_t, no_init_vector<uint32_t>&, uint64_t) const;
 
 // the types that locate all occurrences with approximate pattern matching (see locate_apm), in two halves
 #define MOVE_R_MOVE_RB_APM_CLASSES_1(X) \

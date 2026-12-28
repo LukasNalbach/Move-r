@@ -123,7 +123,7 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
                         uint16_t sub_cost = costs.sub(cur.pos, r);
                         if (sub_cost > costs.bound() - cost) return;
                         cost += sub_cost;
-                        counters += costs.sub_count<counters_t>(cur.pos);
+                        counters += costs.sub_count<counters_t>(cur.pos, r);
                         if (costs.exceeds(counters)) return;
                         counts_as_error = sub_cost >= costs.tau();
                     }
@@ -135,7 +135,7 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
                     if (next_step == p) {
                         next_ctx.set_errors(cost);
                         if (_tracks_path && differs) _path_mismatches.emplace_back(cur.pos, sym);
-                        if (!scores || costs.score_reaches(_path_mismatches)) add_result<query_support>(result, next_ctx, m);
+                        if (!scores || costs.fits_min_score(_path_mismatches)) add_result<query_support>(result, next_ctx, m);
                         if (_tracks_path && differs) _path_mismatches.pop_back();
                     } else if (next_k_min <= next_num_errors + cur.num_remaining) {
                         children.add(model_state_t{next_ctx, counters, uint32_t(next_position_idx),

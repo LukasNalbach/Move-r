@@ -214,6 +214,32 @@ inline void move_rb<support>::locate_context_t<output>::locate(report_fnc_t repo
 
 template <move_r_support support>
 template <locate_output_t output>
+template <typename strands_t>
+inline bool move_rb<support>::locate_context_t<output>::add_to_strands(strands_t& strands,
+    uint64_t tag) const requires(supports_multiple_locate && !stores_SA_pos)
+{
+    const auto& [b, e, b_R, e_R, b_, e_, b_R_, e_R_, s_kept] = ctx->template const_vars<LEFT>();
+    if (strands.add_interval(tag, b, e, [&](uint64_t j) { return idx->template mlf_interval<LEFT>(j); })) return true;
+    const sample_info_pack_t s = ctx->sample();
+    const bool position_is_known = s.d() == LEFT;
+    if (reports_sa_positions && !position_is_known) return false;
+    const uint64_t sample = sampled_occ();
+
+    if (position_is_known) {
+        const uint64_t j = b + s.o();
+        strands.add_value(tag, j, sample);
+        if (j < e) strands.add_right(tag, j, sample, idx->phi_inv_interval(sample), e);
+        strands.add_left(tag, j, sample, b);
+    } else {
+        strands.add_value(tag, b, sample);
+        strands.add_around(tag, sample, e - b, ctx->m);
+    }
+
+    return true;
+}
+
+template <move_r_support support>
+template <locate_output_t output>
 template <typename report_fnc_t>
 inline void move_rb<support>::locate_context_t<output>::locate_from_sample(
     report_fnc_t report) requires(supports_multiple_locate)
@@ -225,6 +251,18 @@ inline void move_rb<support>::locate_context_t<output>::locate_from_sample(
         if constexpr (reports_sa_positions) report(position, occurrence);
         else report(occurrence);
     };
+
+    if constexpr (!stores_SA_pos) {
+        if (occ_rem == ctx->num_occ()) {
+            phi_strands strands(idx->idx_fwd, [&](uint64_t, uint64_t position, uint64_t occurrence, uint64_t&) { emit(position, occurrence); });
+
+            if (add_to_strands(strands, 0)) {
+                strands.finish();
+                occ_rem = 0;
+                return;
+            }
+        }
+    }
 
     /* without positions: report the SA-sample, then the occurrences to the right of it with Phi_inv (until
        the LCP value is smaller than m), then the remaining occ_rem occurrences to the left of it with Phi */

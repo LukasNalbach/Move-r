@@ -49,8 +49,6 @@ struct move_rb_build_cli_t : build_cli_t {
     move_r_support support = _locate_move; // -s
     // -context-tables: the maximum size of the context tables as a fraction of the index file size
     double context_table_share = move_r_params().context_table_share;
-    // -context-tables-one-length (see move_r_params::context_tables_single_length)
-    bool context_tables_single_length = false;
     bool documents_per_file = false; // -docs-per-file: every input file is one document (else every record)
 } cli;
 
@@ -82,13 +80,12 @@ void print_help(std::ostream& out)
     h.option("-context-tables <share>", "number >= 0 (default: " + help_value(move_r_params().context_table_share) + ")",
         "the maximum size of the table of the suffix-array intervals of short patterns, as a fraction of the index "
         "file size; 0: no table");
-    h.option("-context-tables-one-length", "", "store the table for one pattern length only");
     h.group("output");
     h.option("-o <base_name>", "a path (default: <input_file>)", "the index is written to "
         "<base_name>.move-rb-<support>, with <support> = count, locate (for -s locate-move) or rlzsa");
     h.group("execution");
     print_execution_options(h, "the BWTs are built with the prefix-free parsing (pfp-rlbwt) and stored in "
-        "<input_file>.bwt-runs and <input_file>.bwt-runs-rev, which are reused by later builds without being "
+        "<input_file>.bwt-run-data and <input_file>.bwt-run-data-rev, which are reused by later builds without being "
         "checked against the input");
     h.group("measurement");
     print_build_measurement_options(h, true);
@@ -110,8 +107,6 @@ void read_option(cli_arguments& args, const std::string& option)
             throw usage_error("-s expects count, locate-move or locate-rlzsa");
     } else if (option == "-context-tables") {
         cli.context_table_share = read_nonnegative_number(args, option);
-    } else if (option == "-context-tables-one-length") {
-        cli.context_tables_single_length = true;
     } else if (option == "-docs-per-file") {
         cli.documents_per_file = true;
     } else {
@@ -164,7 +159,6 @@ void build()
             .text_name = cli.text_name,
             .fasta = fasta.fasta_input(fasta_direct, construction_mode),
             .context_table_share = cli.context_table_share,
-            .context_tables_single_length = cli.context_tables_single_length,
             .documents = cli.documents_per_file ? &documents : nullptr
         });
     });

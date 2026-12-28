@@ -326,6 +326,10 @@ inline constexpr uint64_t revert_max_threads = 64;
 inline constexpr uint64_t revert_pieces_per_thread = 64;
 inline constexpr uint64_t default_revert_start_samples = revert_max_threads * revert_pieces_per_thread;
 
+// the number of independent chains of move queries that a thread advances alternately if their memory accesses overlap (see
+// move_data_structure::start_move)
+inline constexpr uint64_t num_overlapping_chains = 8;
+
 // the number of pieces per thread SA_range_in_pieces of move_r splits a range into (the same as for revert)
 inline constexpr uint64_t sa_pieces_per_thread = revert_pieces_per_thread;
 
@@ -374,7 +378,7 @@ struct move_r_params {
        the prefix-free parsing is written to temporary files (see tmp_files_beside), which are removed after use */
     bool pfp_cache = true;
 
-    // the pfp cache is pfp_cache_base + ".bwt-runs" (see move_r::pfp_cache_path); empty <=> input_file
+    // the pfp cache is pfp_cache_base + ".bwt-run-data" (see move_r::pfp_cache_path); empty <=> input_file
     std::string pfp_cache_base = "";
 
     // true <=> an existing pfp cache of the input is not read, but overwritten
@@ -395,10 +399,6 @@ struct move_r_params {
     // move_r::build_context_table and move_rb::build_context_tables)
     double context_table_share = 0.05;
 
-    // (move_rb only) true <=> the context tables store only the patterns of the largest length for which they fit
-    // into context_table_share, instead of all lengths up to it (see context_tables::single_length)
-    bool context_tables_single_length = false;
-
     /* the documents of the text; if set, the index stores them (see document_structures). The index has to locate all
        occurrences, unless it has LCP minima and finds the multi-MUMs of the documents (see multi_mums_file) */
     const document_map* documents = nullptr;
@@ -414,6 +414,10 @@ struct move_r_params {
     // file storing the [0..255] alphabet map that is applied to the bytes of the input file while the prefix-free
     // parsing reads it (see construction::pfp_alphabet_map)
     std::string pfp_alphabet_map_file = "";
+    /* file of the prefix-free parsing of T^R (mode _pfp; empty: none): the construction for T writes it if it parses T (see
+       pfp_rlbwt::params::reversed_parsing_file); if it exists, the construction for T^R (see reversed) reads it instead
+       of parsing T^R, and removes it */
+    std::string pfp_reversed_parsing_file = "";
 };
 
 /**
@@ -723,6 +727,23 @@ protected:
      */
     inline void init_phi_inv(const backward_search_state_t& bs, uint64_t& s, uint64_t& s_) const requires(has_locate_move);
 
+    template <typename, typename> friend class phi_strands;
+
+    /**
+     * @brief reports SA[i + 1..e] with Phi_inv; a long range is decoded in several pieces alternately (see phi_strands), so its
+     *        values are not reported in the order of their positions
+     * @param i a position
+     * @param s SA[i]
+     * @param s_ the index of the input interval of M_Phi_inv containing s
+     * @param e the last position
+     * @param b_ the index of an input interval of M_LF that starts at or before i
+     * @param e_ the index of the input interval of M_LF containing e
+     * @param report report function that is called with every tuple (j, SA[j])
+     */
+    template <typename report_fnc_t>
+    void report_with_phi_inv(uint64_t i, uint64_t s, uint64_t s_, uint64_t e, uint64_t b_, uint64_t e_, report_fnc_t& report) const
+        requires(has_locate_move);
+
     // writes the layout of the suffix array samples (1 byte, see sa_samples_layout_t) and the samples to an output
     // stream
     void serialize_SA_samples(std::ostream& out) const;
@@ -771,8 +792,8 @@ public:
      * @param input_file file the index is built from
      * @param mode construction mode
      * @param reversed whether the index of the reversed input is built (see move_r_params)
-     * @return input_file + ".bwt-runs" (or ".bwt-runs-rev" if reversed); empty if no runs file is written in the
-     *         mode or input_file is empty
+     * @return input_file + ".bwt-run-data" (or ".bwt-run-data-rev" if reversed); empty if no runs file is written in
+     *         the mode or input_file is empty
      */
     static std::string pfp_cache_path(const std::string& input_file, move_r_construction_mode mode, bool reversed = false)
     {
@@ -1403,7 +1424,7 @@ public:
     // ############################# RETRIEVE-RANGE METHODS #############################
 
     // default number of pieces each thread of SA_range_in_pieces decodes alternately
-    static constexpr uint64_t default_sa_strands = 1;
+    static constexpr uint64_t default_sa_strands = has_locate_move && !has_SA_rlz ? num_overlapping_chains : 1;
 
     // parameters for the retrieve-range methods (BWT_range, SA_range)
     struct retrieve_params {
@@ -1545,15 +1566,16 @@ public:
         }, file_name, params);
     }
 
-    // default number of pieces each thread of revert_strands reverts alternately: 2 with M_LF in ELIAS_FANO, else 1
-    static constexpr uint64_t default_revert_strands = mlf_enc == ELIAS_FANO ? 2 : 1;
+    // default number of pieces each thread of revert_strands reverts alternately
+    static constexpr uint64_t default_revert_strands = mlf_enc == ELIAS_FANO ? num_overlapping_chains : 1;
 
     // a piece of the input that revert_strands reverts from right to left
     struct revert_strand {
         uint64_t j; // the text position of the next symbol to report
         uint64_t first; // the text position of the first symbol of the piece
         uint64_t x; // the input interval of M_LF containing ISA[j + 1]
-        uint64_t d; // ISA[j + 1] (M_LF in CACHE_LINES) or its offset in the x-th input interval (ELIAS_FANO)
+        uint64_t d; // ISA[j + 1] (M_LF in CACHE_LINES) or its offset from the start of the x-th input interval (ELIAS_FANO; it
+                    // can be too large for the interval, see move_data_structure::start_move)
         uint64_t w; // [0..num_threads * num_strands - 1] the strand slot, unique among all threads
     };
 
@@ -1723,6 +1745,7 @@ public:
 
 #include "construction/construction.hpp"
 #include "move_r.tpp"
+#include "phi_strands.hpp"
 #include "queries.tpp"
 // extern template declarations of the index types (has to be included last)
 #include "construction/instantiations.hpp"

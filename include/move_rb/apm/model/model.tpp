@@ -55,21 +55,24 @@ inline uint64_t parse_apm_value(std::string_view str, const std::string& what)
     return std::stoull(std::string(str));
 }
 
-// parses a subset of the letters s, i, d, o into a mask of apm_op_t
+// parses a comma-separated list of the operations s, i, d, oi, od and o into a mask of apm_op_t
 inline uint8_t parse_apm_ops(std::string_view str)
 {
     uint8_t ops = 0;
 
-    for (char c : str) {
-        if (c == 's') ops |= APM_SUB;
-        else if (c == 'i') ops |= APM_INS;
-        else if (c == 'd') ops |= APM_DEL;
-        else if (c == 'o') ops |= APM_OPEN;
-        else throw std::invalid_argument("invalid operation '" + std::string(1, c) + "' (allowed: s, i, d, o)");
+    while (true) {
+        const uint64_t comma = str.find(',');
+        const std::string_view op = str.substr(0, comma);
+        if (op == "s") ops |= APM_SUB;
+        else if (op == "i") ops |= APM_INS;
+        else if (op == "d") ops |= APM_DEL;
+        else if (op == "oi") ops |= APM_OPEN_INS;
+        else if (op == "od") ops |= APM_OPEN_DEL;
+        else if (op == "o") ops |= APM_OPEN;
+        else throw std::invalid_argument("invalid operation '" + std::string(op) + "' (allowed: s, i, d, oi, od, o, separated by commas)");
+        if (comma == std::string_view::npos) return ops;
+        str = str.substr(comma + 1);
     }
-
-    if (ops == 0) throw std::invalid_argument("no operation given");
-    return ops;
 }
 
 inline apm_range_t parse_apm_range(std::string_view str)
@@ -106,20 +109,32 @@ inline std::string_view split_apm_range(std::string_view str, apm_range_t& range
     return str.substr(0, at);
 }
 
+// splits "<head>[/<from>,<to>]" into head and the symbols of P (from) and of the text (to)
+inline std::string_view split_apm_symbols(std::string_view str, std::string& from, std::string& to)
+{
+    uint64_t slash = str.find('/');
+    if (slash == std::string_view::npos) return str;
+    std::string_view syms = str.substr(slash + 1);
+    uint64_t comma = syms.find(',');
+    if (comma == std::string_view::npos) throw std::invalid_argument("missing ',' in '" + std::string(syms) + "'");
+    from = std::string(syms.substr(0, comma));
+    to = std::string(syms.substr(comma + 1));
+    return str.substr(0, slash);
+}
+
+// throws std::invalid_argument if the operations ops have symbols that they do not involve
+inline void check_apm_symbols(uint8_t ops, const std::string& from, const std::string& to)
+{
+    if (!to.empty() && (ops & (APM_INS | APM_OPEN_INS)))
+        throw std::invalid_argument("text symbols are only allowed for substitutions, deletions and openings of gaps of deletions (s, d, od)");
+    if (!from.empty() && (ops & (APM_DEL | APM_OPEN_DEL)))
+        throw std::invalid_argument("pattern symbols are only allowed for substitutions, insertions and openings of gaps of insertions (s, i, oi)");
+}
+
 inline apm_cost_rule_t parse_apm_cost_rule(std::string_view str)
 {
     apm_cost_rule_t rule;
-    uint64_t slash = str.find('/');
-
-    if (slash != std::string_view::npos) {
-        std::string_view syms = str.substr(slash + 1);
-        uint64_t comma = syms.find(',');
-        if (comma == std::string_view::npos) throw std::invalid_argument("missing ',' in '" + std::string(syms) + "'");
-        rule.from = std::string(syms.substr(0, comma));
-        rule.to = std::string(syms.substr(comma + 1));
-        str = str.substr(0, slash);
-    }
-
+    str = split_apm_symbols(str, rule.from, rule.to);
     str = split_apm_range(str, rule.range);
     uint64_t eq = str.find('=');
     if (eq == std::string_view::npos) throw std::invalid_argument("missing '=' in '" + std::string(str) + "'");
@@ -133,6 +148,7 @@ inline apm_cost_rule_t parse_apm_cost_rule(std::string_view str)
 inline apm_counter_t parse_apm_counter(std::string_view str)
 {
     apm_counter_t counter;
+    str = split_apm_symbols(str, counter.from, counter.to);
     str = split_apm_range(str, counter.range);
     uint64_t eq = str.find('=');
     if (eq == std::string_view::npos) throw std::invalid_argument("missing '=' in '" + std::string(str) + "'");
@@ -309,7 +325,7 @@ inline bool apm_costs_t::allows_insertions_or_deletions() const
     return false;
 }
 
-inline bool apm_costs_t::score_reaches(std::span<const std::pair<uint64_t, uint8_t>> subs) const
+inline bool apm_costs_t::fits_min_score(std::span<const std::pair<uint64_t, uint8_t>> subs) const
 {
     double score = 1;
     uint64_t first = _m, last = 0;
@@ -320,10 +336,34 @@ inline bool apm_costs_t::score_reaches(std::span<const std::pair<uint64_t, uint8
         last = std::max(last, i);
     }
 
-    return score_reaches(score, first, last, subs.size());
+    return score_of(score, first, last, subs.size()) >= _min_score;
 }
 
-inline bool apm_costs_t::score_reaches(double score, uint64_t first, uint64_t last, uint64_t count) const
+inline double apm_costs_t::score_of(const cigar_t<uint8_t>& cigar) const
+{
+    double product = 1;
+    uint64_t i = 0, first = _m, last = 0, count = 0;
+
+    for (const cigar_run_t<uint8_t>& run : cigar) {
+        if (run.op == cigar_op_t::MATCH) {
+            i += run.len;
+            continue;
+        }
+
+        const bool deletion = run.op == cigar_op_t::DEL;
+        const uint64_t pos = deletion && _score_reverse ? i - 1 : i;
+        if (run.op == cigar_op_t::MISMATCH) product *= _score[i * _num_ranks + _rank[run.sym]];
+        else if (_score_bulges) product *= deletion ? _del_score[i * _num_ranks + _rank[run.sym]] : _ins_score[i];
+        first = std::min(first, pos);
+        last = std::max(last, pos);
+        count++;
+        if (!deletion) i++;
+    }
+
+    return score_of(product, first, last, count);
+}
+
+inline double apm_costs_t::score_of(double score, uint64_t first, uint64_t last, uint64_t count) const
 {
     if (_score_kind == APM_SCORE_MIT && count >= 2) {
         if (_score_span > 0) {
@@ -334,7 +374,7 @@ inline bool apm_costs_t::score_reaches(double score, uint64_t first, uint64_t la
         score /= double(count * count);
     }
 
-    return score >= _min_score;
+    return score;
 }
 
 template <std::ranges::contiguous_range pat_t>
@@ -360,6 +400,10 @@ void apm_costs_t::compile(const apm_model_t& model, const pat_t& P, std::string_
     _ins_score.clear();
     _del_score.clear();
     _del_of_rank.clear();
+    _del_open_of_rank.clear();
+    _sub_counts_of_rank.clear();
+    _del_counts_of_rank.clear();
+    _del_open_counts_of_rank.clear();
     _affine = false;
 
     if (bound >= apm_forbidden) throw std::invalid_argument("bound too large");
@@ -537,13 +581,42 @@ void apm_costs_t::compile(const apm_model_t& model, const pat_t& P, std::string_
         }
     }
 
+    for (const apm_cost_rule_t& rule : model.costs) check_apm_symbols(rule.ops, rule.from, rule.to);
+    for (const apm_counter_t& counter : model.counters) check_apm_symbols(counter.ops, counter.from, counter.to);
+
+    /* a cost rule or a counter with bound 0 with text symbols for op gives the deletions or the openings of gaps of
+       deletions of different text symbols different costs */
+    auto by_symbol = [&](uint8_t op) {
+        return std::ranges::any_of(model.costs, [&](const apm_cost_rule_t& rule) { return (rule.ops & op) && !rule.to.empty(); })
+            || std::ranges::any_of(model.counters, [&](const apm_counter_t& counter) {
+                return counter.max == 0 && (counter.ops & op) && !counter.to.empty();
+            });
+    };
+
+    // returns a table with the costs of the boundaries for each rank
+    auto per_rank = [&](const std::vector<uint16_t>& costs) {
+        std::vector<uint16_t> table((_m + 1) * _num_ranks);
+        for (uint64_t x = 0; x <= _m; x++) std::fill_n(table.begin() + x * _num_ranks, _num_ranks, costs[x]);
+        return table;
+    };
+
+    if (by_symbol(APM_DEL) && _del_of_rank.empty()) _del_of_rank = per_rank(_del);
+    if (by_symbol(APM_OPEN_DEL)) _del_open_of_rank = per_rank(_del_open);
+
+    // sets the cost of the operation at boundary x for the ranks in to, in the table per rank if there is one
+    auto set_at_boundary = [&](std::vector<uint16_t>& costs, std::vector<uint16_t>& costs_of_rank, uint64_t x,
+        const std::string& to, uint16_t cost) {
+        if (costs_of_rank.empty()) {
+            costs[x] = cost;
+            return;
+        }
+
+        for (uint64_t r = 0; r < _num_ranks; r++) if (contains(to, _unrank[r])) costs_of_rank[x * _num_ranks + r] = cost;
+    };
+
     for (const apm_cost_rule_t& rule : model.costs) {
         auto [b, e] = range_of(rule.range);
         std::string from = symbols_of(rule.from), to = symbols_of(rule.to);
-        if (!rule.to.empty() && (rule.ops & ~APM_SUB))
-            throw std::invalid_argument("text symbols are only allowed for substitutions");
-        if (!rule.from.empty() && (rule.ops & (APM_DEL | APM_OPEN)))
-            throw std::invalid_argument("pattern symbols are only allowed for substitutions and insertions");
 
         for (uint64_t i = b; i < e; i++) {
             if (!contains(from, sym(i))) continue;
@@ -553,33 +626,47 @@ void apm_costs_t::compile(const apm_model_t& model, const pat_t& P, std::string_
             }
 
             if (rule.ops & APM_INS) _ins[i] = rule.cost;
-            if (rule.ops & APM_OPEN) _ins_open[i] = rule.cost;
+            if (rule.ops & APM_OPEN_INS) _ins_open[i] = rule.cost;
         }
 
         for (uint64_t x = 1; x < _m; x++) {
             if (!in_range(x, b, e)) continue;
-            if (rule.ops & APM_DEL) _del[x] = rule.cost;
-            if (rule.ops & APM_OPEN) _del_open[x] = rule.cost;
-            if ((rule.ops & APM_DEL) && !_del_of_rank.empty()) std::fill_n(_del_of_rank.begin() + x * _num_ranks, _num_ranks, rule.cost);
+            if (rule.ops & APM_DEL) set_at_boundary(_del, _del_of_rank, x, to, rule.cost);
+            if (rule.ops & APM_OPEN_DEL) set_at_boundary(_del_open, _del_open_of_rank, x, to, rule.cost);
         }
+    }
+
+    // a counter with bound at least 1 and with symbols counts only some operations of a kind at a position
+    if (std::ranges::any_of(model.counters, [](const apm_counter_t& counter) {
+        return counter.max > 0 && (!counter.from.empty() || !counter.to.empty());
+    })) {
+        _sub_counts_of_rank.assign(_m * _num_ranks, {});
+        _del_counts_of_rank.assign((_m + 1) * _num_ranks, {});
+        _del_open_counts_of_rank.assign((_m + 1) * _num_ranks, {});
     }
 
     // counters: the operations of a counter with bound 0 are forbidden, the other counters are packed into lanes
     for (const apm_counter_t& counter : model.counters) {
         if (counter.max > apm_max_counter_bound) throw std::invalid_argument("counter bound too large");
         auto [b, e] = range_of(counter.range);
+        std::string from = symbols_of(counter.from), to = symbols_of(counter.to);
 
         if (counter.max == 0) {
             for (uint64_t i = b; i < e; i++) {
-                if (counter.ops & APM_SUB) std::fill_n(_sub.begin() + i * _num_ranks, _num_ranks, apm_forbidden);
+                if (!contains(from, sym(i))) continue;
+
+                if (counter.ops & APM_SUB) {
+                    for (uint64_t r = 0; r < _num_ranks; r++) if (contains(to, _unrank[r])) _sub[i * _num_ranks + r] = apm_forbidden;
+                }
+
                 if (counter.ops & APM_INS) _ins[i] = apm_forbidden;
-                if (counter.ops & APM_OPEN) _ins_open[i] = apm_forbidden;
+                if (counter.ops & APM_OPEN_INS) _ins_open[i] = apm_forbidden;
             }
 
             for (uint64_t x = 1; x < _m; x++) {
                 if (!in_range(x, b, e)) continue;
-                if (counter.ops & APM_DEL) _del[x] = apm_forbidden;
-                if (counter.ops & APM_OPEN) _del_open[x] = apm_forbidden;
+                if (counter.ops & APM_DEL) set_at_boundary(_del, _del_of_rank, x, to, apm_forbidden);
+                if (counter.ops & APM_OPEN_DEL) set_at_boundary(_del_open, _del_open_of_rank, x, to, apm_forbidden);
             }
 
             continue;
@@ -598,18 +685,40 @@ void apm_costs_t::compile(const apm_model_t& model, const pat_t& P, std::string_
         _counter_bias.words[word] |= ((uint64_t(1) << (_lane_bits - 1)) - 1 - counter.max) << shift;
         _counter_cap.words[word] |= (uint64_t(counter.max) + 1) << shift;
 
+        /* adds the increment at position or boundary x to the counters of every symbol (if to is empty) and to the
+           counters per rank of the ranks in to */
+        auto count = [&](std::vector<apm_wide_counters>& counts, std::vector<apm_wide_counters>& counts_of_rank, uint64_t x) {
+            if (to.empty()) counts[x] += increment;
+            if (counts_of_rank.empty()) return;
+            for (uint64_t r = 0; r < _num_ranks; r++) if (contains(to, _unrank[r])) counts_of_rank[x * _num_ranks + r] += increment;
+        };
+
         for (uint64_t i = b; i < e; i++) {
-            if (counter.ops & APM_SUB) _sub_counts[i] += increment;
+            if (!contains(from, sym(i))) continue;
+            if (counter.ops & APM_SUB) count(_sub_counts, _sub_counts_of_rank, i);
             if (counter.ops & APM_INS) _ins_counts[i] += increment;
-            if (counter.ops & APM_OPEN) _ins_open_counts[i] += increment;
+            if (counter.ops & APM_OPEN_INS) _ins_open_counts[i] += increment;
         }
 
         for (uint64_t x = 1; x < _m; x++) {
             if (!in_range(x, b, e)) continue;
-            if (counter.ops & APM_DEL) _del_counts[x] += increment;
-            if (counter.ops & APM_OPEN) _del_open_counts[x] += increment;
+            if (counter.ops & APM_DEL) count(_del_counts, _del_counts_of_rank, x);
+            if (counter.ops & APM_OPEN_DEL) count(_del_open_counts, _del_open_counts_of_rank, x);
         }
     }
+
+    // with costs per deleted symbol, _del[x] and _del_open[x] are the smallest of them
+    auto smallest_per_boundary = [&](std::vector<uint16_t>& costs, const std::vector<uint16_t>& costs_of_rank) {
+        if (costs_of_rank.empty()) return;
+
+        for (uint64_t x = 0; x <= _m; x++) {
+            auto row = std::span(costs_of_rank).subspan(x * _num_ranks, _num_ranks);
+            costs[x] = row.empty() ? apm_forbidden : std::ranges::min(row);
+        }
+    };
+
+    smallest_per_boundary(_del, _del_of_rank);
+    smallest_per_boundary(_del_open, _del_open_of_rank);
 
     if (model.score.guide_offset) {
         for (uint64_t x = 0; x < _m * _num_ranks; x++) if (_score[x] < _min_score) _sub[x] = apm_forbidden;
@@ -647,12 +756,15 @@ void apm_costs_t::compile(const apm_model_t& model, const pat_t& P, std::string_
 
     for (uint64_t i = 0; i < _m; i++) _affine |= _ins_open[i] != 0 || _ins_open_counts[i].any();
     for (uint64_t x = 0; x <= _m; x++) _affine |= _del_open[x] != 0 || _del_open_counts[x].any();
+    for (uint16_t cost : _del_open_of_rank) _affine |= cost != 0;
+    for (const apm_wide_counters& counts : _del_open_counts_of_rank) _affine |= counts.any();
 
-    // a gap of insertions can touch both ends of a part, a gap of deletions one of them
+    // a gap of insertions can touch both ends of a part, a gap of deletions one of them; if the cost of opening a gap of
+    // deletions depends on the deleted symbol, apm_cost_band can take a smaller one for every gap
     uint32_t max_ins_open = 0, max_del_open = 0;
     for (uint64_t i = 0; i < _m; i++) max_ins_open = std::max<uint32_t>(max_ins_open, _ins_open[i]);
     for (uint64_t x = 1; x < _m; x++) max_del_open = std::max<uint32_t>(max_del_open, _del_open[x]);
-    _prune_slack = uint16_t(std::min<uint32_t>(apm_forbidden, 2 * max_ins_open + max_del_open));
+    _prune_slack = _del_open_of_rank.empty() ? uint16_t(std::min<uint32_t>(apm_forbidden, 2 * max_ins_open + max_del_open)) : apm_forbidden;
 
     // returns whether no error at P[i] is within the cost bound (see exact_first)
     auto exact_at = [&](uint64_t i) {
@@ -769,7 +881,7 @@ inline void apm_costs_t::choose_cost_dp(const apm_model_t& model)
         auto_on = apm_cost_dp_auto_share::den * std::min(subs, indels) <= apm_cost_dp_auto_share::num * _max_errors;
     }
 
-    _prunes = !_score_bulges && !_exact_first && !_exact_last && can_prune() && (cost_dp == APM_COST_DP_PRUNE
+    _prunes = !_score_bulges && !has_tables_per_symbol() && !_exact_first && !_exact_last && can_prune() && (cost_dp == APM_COST_DP_PRUNE
         || (cost_dp == APM_COST_DP_AUTO && auto_on && !model.writes_occurrences));
     _bounds_costs = _prunes || cost_dp == APM_COST_DP_ON || cost_dp == APM_COST_DP_PRUNE
         || (cost_dp == APM_COST_DP_AUTO && (auto_on || _score_bulges));
@@ -816,24 +928,35 @@ inline uint64_t apm_costs_t::max_num_errors(uint64_t beg, uint64_t end, bool ind
     uint16_t del_min = apm_forbidden; // the cost of the cheapest deletion at a boundary inside the range
     for (uint64_t x = beg + 1; x < end; x++) del_min = std::min(del_min, _del[x]);
 
-    // [0..bound] buckets[c] = the number of positions i in the range with cost_at(i) = c (see most_errors)
-    static thread_local std::vector<uint64_t> buckets;
+    static thread_local std::vector<uint16_t> error_costs; // the costs of the errors of most_errors
 
-    /* returns the largest number of errors with a total cost of at most max_cost, taking the cheapest errors first
-       (cost_at(i) at position i); a deletion with cost repeated_cost can be repeated at a boundary */
+    /* returns the largest number of errors with a total cost of at most max_cost, at most one per position (with the
+       cost cost_at(i) at position i), taking the cheapest errors first; a deletion with cost repeated_cost can be
+       repeated at a boundary */
     auto most_errors = [&](uint64_t max_cost, auto cost_at, uint16_t repeated_cost) {
-        buckets.assign(_bound + 1, 0);
-        for (uint64_t i = beg; i < end; i++) if (cost_at(i) <= _bound) buckets[cost_at(i)]++;
-        uint64_t errors = 0;
+        error_costs.clear();
 
-        for (uint64_t c = 1; c <= max_cost; c++) {
-            if (repeated_cost <= c) return errors + max_cost / repeated_cost;
-            const uint64_t take = std::min<uint64_t>(buckets[c], max_cost / c);
-            errors += take;
-            max_cost -= take * c;
+        for (uint64_t i = beg; i < end; i++) {
+            const uint16_t cost = cost_at(i);
+            if (0 < cost && cost <= max_cost && cost < repeated_cost) error_costs.emplace_back(cost);
         }
 
-        return errors;
+        // at most max_cost errors have a total cost of at most max_cost, so only the cheapest ones are sorted
+        if (error_costs.size() > max_cost) {
+            std::nth_element(error_costs.begin(), error_costs.begin() + max_cost, error_costs.end());
+            error_costs.resize(max_cost);
+        }
+
+        std::sort(error_costs.begin(), error_costs.end());
+        uint64_t errors = 0;
+
+        for (const uint16_t cost : error_costs) {
+            if (cost > max_cost) break;
+            max_cost -= cost;
+            errors++;
+        }
+
+        return repeated_cost <= max_cost ? errors + max_cost / repeated_cost : errors;
     };
 
     uint64_t by_cost;
@@ -1072,7 +1195,8 @@ template <std::ranges::contiguous_range str_t>
 std::pair<uint64_t, uint64_t> apm_costs_t::align_reusing(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse,
     apm_window_part_t part) const
 {
-    if (!_score_bulges && _num_counters == 0) return align_without_counters<apm_narrow_counters>(M, cigar, nullptr, reuse, part);
+    if (!_score_bulges && _num_counters == 0 && !has_tables_per_symbol())
+        return align_without_counters<apm_narrow_counters>(M, cigar, nullptr, reuse, part);
     return with_counters([&]<typename counters_t>() {
         return _score_bulges ? align_with_counters<counters_t, true>(M, cigar, reuse, part)
             : align_with_counters<counters_t, false>(M, cigar, reuse, part);
@@ -1083,9 +1207,10 @@ template <typename counters_t, bool scored, std::ranges::contiguous_range str_t>
 std::pair<uint64_t, uint64_t> apm_costs_t::align_with_counters(const str_t& M, cigar_t<uint8_t>* cigar, uint64_t reuse,
     apm_window_part_t part) const
 {
-    if constexpr (!scored) {
-        /* without the counters, the cost is at most the cost with them; if no counter of the cheapest alignment without
-           the counters exceeds its bound, it is also the cheapest alignment with them */
+    /* without the counters, the cost is at most the cost with them; if no counter of the cheapest alignment without
+       the counters exceeds its bound, it is also the cheapest alignment with them (align_without_counters knows only
+       the costs and the counters that do not depend on the deleted symbol) */
+    if (!scored && !has_tables_per_symbol()) {
         counters_t counters;
         auto [cost, len] = align_without_counters(M, cigar, &counters, reuse, part);
         if (cost > _bound || !exceeds(counters)) return {cost, len};
@@ -1137,22 +1262,28 @@ std::pair<uint64_t, uint64_t> apm_costs_t::align_with_counters(const str_t& M, c
 
     const uint8_t q_ins = _affine ? 1 : 0, q_del = _affine ? 2 : 0;
 
-    /* extends the labels of cell (i0, j0) by an operation into state q; leaving a gap of insertions adds the cost and
-       the counters of its opening if opens_at_gap_end() */
+    /* extends the labels of cell (i0, j0) by an operation into state q; leaving a gap adds the cost and the counters
+       of its opening if opens_at_gap_end(), for a gap of deletions with the rank of its last deleted symbol */
     auto extend = [&](uint64_t i0, uint64_t j0, uint8_t step, uint8_t q, uint16_t cost, const counters_t& step_counters,
         uint16_t open_cost, const counters_t& open_counters, double factor, uint64_t pos) {
         if (cost == apm_forbidden) return;
-        const uint16_t exit_cost = i0 > 0 ? ins_open_at_exit(i0 - 1) : 0;
-        const counters_t exit_counters = i0 > 0 ? ins_open_count_at_exit<counters_t>(i0 - 1) : counters_t {};
+        const uint16_t ins_exit_cost = i0 > 0 ? ins_open_at_exit(i0 - 1) : 0;
+        const counters_t ins_exit_counters = i0 > 0 ? ins_open_count_at_exit<counters_t>(i0 - 1) : counters_t {};
+        const uint64_t last_deleted = j0 > 0 ? _rank[std::bit_cast<uint8_t>(T[j0 - 1])] : _num_ranks;
+        const uint16_t del_exit_cost = del_open_at_exit(i0, last_deleted);
+        const counters_t del_exit_counters = del_open_count_at_exit<counters_t>(i0, last_deleted);
 
         for (uint64_t q0 = 0; q0 < states; q0++) {
             auto [beg, end] = cell(i0, j0, q0);
             // the labels of the cell are in state q0
             const bool opens = (step == step_ins || step == step_del) && q0 != q;
-            const bool exits = states == 3 && q0 == q_ins && q != q_ins;
-            const uint64_t added_cost = uint64_t(cost) + (opens ? open_cost : 0) + (exits ? exit_cost : 0);
+            const bool exits_ins = states == 3 && q0 == q_ins && q != q_ins;
+            const bool exits_del = states == 3 && q0 == q_del && q != q_del;
+            if (exits_del && del_exit_cost == apm_forbidden) continue;
+            const uint64_t added_cost = uint64_t(cost) + (opens ? open_cost : 0) + (exits_ins ? ins_exit_cost : 0)
+                + (exits_del ? del_exit_cost : 0);
             const counters_t added_counters = step_counters + (opens ? open_counters : counters_t {})
-                + (exits ? exit_counters : counters_t {});
+                + (exits_ins ? ins_exit_counters : counters_t {}) + (exits_del ? del_exit_counters : counters_t {});
 
             for (uint32_t x = beg; x < end; x++) {
                 const label& l = labels[x];
@@ -1184,9 +1315,9 @@ std::pair<uint64_t, uint64_t> apm_costs_t::align_with_counters(const str_t& M, c
         }
     };
 
-    // returns whether the score of the alignment of a label reaches the threshold (true without a score)
-    auto reaches_score = [&](uint32_t x) {
-        if constexpr (scored) return score_reaches(labels[x].score.product, labels[x].score.first, labels[x].score.last, labels[x].score.count);
+    // returns whether the score of the alignment of a label is at least the threshold (true without a score)
+    auto fits_score = [&](uint32_t x) {
+        if constexpr (scored) return score_of(labels[x].score.product, labels[x].score.first, labels[x].score.last, labels[x].score.count) >= _min_score;
         else return true;
     };
 
@@ -1199,7 +1330,7 @@ std::pair<uint64_t, uint64_t> apm_costs_t::align_with_counters(const str_t& M, c
         const label& l = labels[x];
         const bool exits = states == 3 && l.state == q_ins;
         const uint64_t cost = l.cost + (exits ? end_exit_cost : 0);
-        const bool valid = cost <= _bound && !(exits && exceeds(l.counters + end_exit_counters)) && reaches_score(x);
+        const bool valid = cost <= _bound && !(exits && exceeds(l.counters + end_exit_counters)) && fits_score(x);
         return valid ? cost : uint64_t(_bound) + 1;
     };
 
@@ -1242,7 +1373,7 @@ std::pair<uint64_t, uint64_t> apm_costs_t::align_with_counters(const str_t& M, c
                     double factor = 1;
                     if constexpr (scored) if (!match && r < _num_ranks) factor = _score[(i - 1) * _num_ranks + r];
                     extend(i - 1, j - 1, match ? step_match : step_sub, 0, match ? 0 : sub(i - 1, r),
-                        match ? counters_t {} : sub_count<counters_t>(i - 1), 0, counters_t {}, factor, i - 1);
+                        match ? counters_t {} : sub_count<counters_t>(i - 1, r), 0, counters_t {}, factor, i - 1);
                 }
 
                 if (q == q_ins && i > 0 && in_band(i - 1, j)) {
@@ -1254,8 +1385,8 @@ std::pair<uint64_t, uint64_t> apm_costs_t::align_with_counters(const str_t& M, c
                 if (q == q_del && i > 0 && i < _m && j > 0 && in_band(i, j - 1)) {
                     const double factor = scored ? (r < _num_ranks ? _del_score[i * _num_ranks + r] : 0) : 1;
                     const uint64_t pos = _score_reverse ? i - 1 : i;
-                    extend(i, j - 1, step_del, q_del, del(i, r), del_count<counters_t>(i), _del_open[i],
-                        del_open_count<counters_t>(i), factor, pos);
+                    extend(i, j - 1, step_del, q_del, del(i, r), del_count<counters_t>(i, r), del_open_at_entry(i, r),
+                        del_open_count_at_entry<counters_t>(i, r), factor, pos);
                 }
 
                 const uint32_t beg = labels.size();
@@ -1388,7 +1519,7 @@ void apm_cost_band<counters_t>::init(const apm_costs_t& costs, uint64_t beg, uin
             _ins_count_vals[c] = costs.ins_count<counters_t>(p);
 
             for (uint64_t r = 0; r < costs.num_ranks(); r++) {
-                _sub_count_vals[c * _num_ranks + r] = costs.matches(p, r) ? counters_t {} : costs.sub_count<counters_t>(p);
+                _sub_count_vals[c * _num_ranks + r] = costs.matches(p, r) ? counters_t {} : costs.sub_count<counters_t>(p, r);
             }
         }
 

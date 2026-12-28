@@ -80,44 +80,15 @@ template <query_support_t query_support, typename sym_t>
 auto move_rb<support>::context_of(move_r_pattern_view<sym_t> P, bool& occurs) const
     -> search_context_t<query_support>
 {
-    uint64_t matched = 0;
-    auto ctx = table_context_of<query_support>(P, matched);
+    auto ctx = empty_context<query_support>();
     occurs = true;
 
-    for (uint64_t i = P.size() - matched; i > 0; i--) {
+    for (uint64_t i = P.size(); i > 0; i--) {
         auto [next, ok] = ctx.template extend<ctx_primary_dir>(P[i - 1]);
         if (!ok) { occurs = false; return ctx; }
         ctx = std::move(next);
     }
 
-    return ctx;
-}
-
-template <move_r_support support>
-template <query_support_t query_support, typename sym_t>
-auto move_rb<support>::table_context_of(move_r_pattern_view<sym_t> P, uint64_t& matched) const
-    -> search_context_t<query_support>
-{
-    matched = 0;
-    auto ctx = empty_context<query_support>();
-    const uint64_t len = _context_tables.single_length();
-    if (len == 0 || P.size() < len) return ctx;
-
-    // look up the keys of P[first..first+len-1] in the forward and in the reverse order; the first resp.
-    // the last symbol is the most significant symbol of the key (see context_tables::packed_key)
-    const uint64_t first = P.size() - len;
-    uint64_t key = _context_tables.packed_key(
-        [&](uint64_t i) { return map_symbol(P[first + i]); }, len);
-    uint32_t entry = _context_tables.template lookup<_forward_order>(key);
-    if (entry == ::context_tables::no_entry) return ctx;
-    uint32_t entry_R = ::context_tables::no_entry;
-
-    uint64_t key_R = _context_tables.packed_key(
-        [&](uint64_t i) { return map_symbol(P[first + len - 1 - i]); }, len);
-    entry_R = _context_tables.template lookup<_reverse_order>(key_R);
-
-    load_context<query_support>(ctx, len, entry, entry_R);
-    matched = len;
     return ctx;
 }
 

@@ -34,10 +34,10 @@ option(MOVE_R_BUILD_MOVE_RB_CLI    "Build the move-rb command line tools" ${PROJ
 option(MOVE_R_BUILD_TOOLS_CLI      "Build the shared command line tools (gen-patterns, gen-repetitive-text, print-data-structures)" ${PROJECT_IS_TOP_LEVEL})
 option(MOVE_R_BUILD_TESTS "Build tests" OFF)
 
-# download the missing submodules: the own components and sparse-map without their submodules (string-utils downloads
+# download the missing submodules: the own components, sparse-map and libdeflate without their submodules (string-utils downloads
 # the libraries it provides)
 set(move_r_component_submodules external/move-data-structure external/rlz-ref external/pfp-rlbwt
-  external/sparse-map)
+  external/sparse-map external/libdeflate)
 
 string_utils_fetch_submodules("${CMAKE_CURRENT_SOURCE_DIR}" PATHS ${move_r_component_submodules})
 
@@ -50,6 +50,11 @@ string_utils_add_components(libsais gtl emhash)
 
 # sparse-map
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/sparse-map/" EXCLUDE_FROM_ALL)
+
+# libdeflate (the compression of the BAM output of move-rb locate)
+set(LIBDEFLATE_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
+set(LIBDEFLATE_BUILD_GZIP OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/external/libdeflate" EXCLUDE_FROM_ALL)
 
 # move-data-structure (unless the project that added Move-r already provides it)
 if(NOT TARGET move_data_structure)
@@ -89,7 +94,7 @@ target_link_libraries(move_r INTERFACE move_r_pfp_integer)
 add_library(move_rb INTERFACE)
 target_link_libraries(move_rb INTERFACE move_r)
 add_library(move_rb_apm INTERFACE)
-target_link_libraries(move_rb_apm INTERFACE move_rb)
+target_link_libraries(move_rb_apm INTERFACE move_rb libdeflate_static)
 set(move_r_components move_r move_rb move_rb_apm)
 
 # explicit instantiations of all profiles of the indexes (the option MOVE_R_EXTERN_TEMPLATES, whose value string-utils
@@ -197,6 +202,7 @@ if(MOVE_R_BUILD_TESTS)
   foreach(supp _locate_move _locate_rlzsa _count _locate_one)
     move_r_add_test_part(test_move_rb_objects "test_move_rb_instantiations${supp}" test-move-rb-instantiations.cpp
       TEST_MOVE_RB_SUPPORT=${supp})
+    target_link_libraries("test_move_rb_instantiations${supp}" PRIVATE libdeflate_static)
   endforeach()
 
   # every object library also compiles the sources of the interface libraries (malloc_count); from a static library,
@@ -223,8 +229,7 @@ endif()
 ############################# silence the dependencies #############################
 
 # disable the warnings of the external libraries
-set(move_r_external_targets
-  sparse_map)
+set(move_r_external_targets sparse_map libdeflate_static)
 
 string_utils_mark_system(${move_r_external_targets})
 string_utils_silence_warnings(${move_r_external_targets})

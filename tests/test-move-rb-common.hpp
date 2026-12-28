@@ -418,8 +418,8 @@ bool verify_extensions(
     return true;
 }
 
-// verifies the context tables: context_of() and table_context_of() must return the contexts that are reached by
-// extending symbol by symbol
+// verifies the context tables: context_of() must return the context that is reached by extending symbol by symbol, for
+// patterns that are longer than the longest stored context
 template <typename inp_t, move_r_support support>
 void verify_context_tables(
     const move_rb<support>& index, const inp_t& input, const std::string& label)
@@ -457,24 +457,6 @@ void verify_context_tables(
         ASSERT_TRUE(found) << "context_of() missed a substring of the input, " << label;
         ASSERT_EQ(fast.num_occ(), slow.num_occ()) << "context_of() returned the context of another pattern";
         ASSERT_EQ(fast.pattern_length(), P.size());
-
-        // table_context_of() returns the context of the longest stored suffix of P
-        uint64_t matched = 0;
-        auto entry = index.template table_context_of<COUNT>(P, matched);
-        ASSERT_LE(matched, P.size()) << "the table matched more symbols than the pattern has";
-
-        if (matched != 0) {
-            auto extended = index.template empty_context<COUNT>();
-
-            for (uint64_t i = P.size(); i > P.size() - matched; i--) {
-                auto [next, ok] = extended.template extend<LEFT>(P[i - 1]);
-                ASSERT_TRUE(ok);
-                extended = std::move(next);
-            }
-
-            ASSERT_EQ(entry.num_occ(), extended.num_occ()) << "the context of the table belongs to another pattern";
-            ASSERT_EQ(entry.pattern_length(), matched);
-        }
     }
 }
 
@@ -664,7 +646,7 @@ inline void verify_parsed_model(const apm_model_t& parsed, const random_model_t&
         } else if (rule.kind == model_rule_t::_counter) {
             ASSERT_LT(num_counters, parsed.counters.size()) << what;
             const apm_counter_t& counter = parsed.counters[num_counters++];
-            EXPECT_TRUE(counter.ops == rule.ops && counter.max == rule.value) << what;
+            EXPECT_TRUE(counter.ops == rule.ops && counter.max == rule.value && counter.from == rule.from && counter.to == rule.to) << what;
             range = counter.range;
         } else {
             ASSERT_LT(num_classes, parsed.classes.size()) << what;
@@ -808,6 +790,7 @@ inline void verify_crispr_options(std::mt19937_64& gen)
     EXPECT_EQ(apm.max_errors, mismatches + bulges);
     EXPECT_EQ(apm.metric, metric);
     EXPECT_EQ(apm.apm_model.score.kind, mit ? APM_SCORE_MIT : APM_SCORE_CFD);
+    EXPECT_EQ(apm.err_kind("guide"), ERR_NUM_ERRORS);
 
     // the rules of the options (see random_crispr_query)
     random_model_t rules;
@@ -1206,7 +1189,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         }
     };
 
-    /* returns the occurrences of P as move-rb writes them with -sam, -paf, -bed or -strings (see locate_strand); the
+    /* returns the occurrences of P as move-rb writes them with -sam, -bam, -paf, -bed or -strings (see locate_strand); the
        rules of the error model are those of all patterns or (with probability 1/2, and always if the model has none,
        since the rules of all patterns are then no error model, for which the search scheme was drawn) those of P
        (-rules) */
@@ -1230,7 +1213,15 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
             strand_occurrences_t<CIGAR> strand;
             locate_strand<CIGAR>(apm, index, "P", std::string(P.begin(), P.end()), quality, reverse_strand, strand);
             verify_cigars(strand.occurrences, strand.cigars);
-            for (const auto& o : strand.occurrences) occ.emplace_back(o.pos(), o.len(), o.err());
+            for (const auto& o : strand.occurrences) {
+                occ.emplace_back(o.pos(), o.len(), o.err());
+                if (strand.err_kind == ERR_NUM_ERRORS) { EXPECT_EQ(o.err(), num_errors(strand.cigars[o.cig_idx])) << what; }
+            }
+
+            EXPECT_EQ(strand.scores.size(), score ? strand.cigars.size() : 0) << what;
+
+            for (uint64_t c = 0; c < strand.scores.size(); c++)
+                EXPECT_FLOAT_EQ(strand.scores[c], float(score->score_of(read_cigar(strand.cigars[c])))) << what;
         }
 
         return occ;
@@ -1745,8 +1736,7 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
             + uint64_t(std::min(a_distrib(gen), double(max_balancing_parameter - min_balancing_parameter))),
         .reorder_alphabet = gen() % 2 == 0,
         .revert_start_samples = revert_start_sample_counts[gen() % revert_start_sample_counts.size()],
-        .context_table_share = context_table_shares[gen() % context_table_shares.size()],
-        .context_tables_single_length = gen() % 2 == 0
+        .context_table_share = context_table_shares[gen() % context_table_shares.size()]
     };
 
     // the documents of the input (none: empty), which only an index that locates all occurrences stores
@@ -1830,7 +1820,6 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
         + (params.reorder_alphabet ? ", reordered" : ", not reordered")
         + ", revert starts " + std::to_string(params.revert_start_samples)
         + ", context share " + std::to_string(params.context_table_share)
-        + (params.context_tables_single_length ? ", single length" : ", chained")
         + (sequence_starts.empty() ? "" : ", " + std::to_string(sequence_starts.size()) + " sequences")
         + (planted_guide.empty() ? "" : ", planted guide " + planted_guide)
         + (params.documents != nullptr ? ", " + std::to_string(documents.num_documents()) + " documents in "
@@ -1857,8 +1846,8 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
     // build a second index from the pfp cache (the RLBWT and the SA samples) written by the first
     // construction and verify it against the references
     if (params.mode == _pfp && !input_file.empty()) {
-        EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-runs")) << "the cache was not written";
-        EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-runs-rev"))
+        EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-run-data")) << "the cache was not written";
+        EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-run-data-rev"))
             << "the reverse cache was not written";
 
         // the cache stores the length and the sequences of the text of a FASTA file

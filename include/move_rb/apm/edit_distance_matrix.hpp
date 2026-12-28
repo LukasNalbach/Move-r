@@ -41,6 +41,7 @@
 #include <limits>
 #include <memory>
 #include <ranges>
+#include <span>
 #include <tuple>
 #include <vector>
 #include <cmath>
@@ -227,7 +228,7 @@ public:
      * @param min_band_left (optional) the band contains at least this many columns left of the main diagonal (see
      *        add_alignment_start)
      */
-    void init(uint16_t k_max, const std::vector<uint16_t>& init_dists = {}, pos_t min_band_left = 0)
+    void init(uint16_t k_max, std::span<const uint16_t> init_dists = {}, pos_t min_band_left = 0)
     {
         assert(k_max <= max_supported_errors);
         assert(is_initialized());

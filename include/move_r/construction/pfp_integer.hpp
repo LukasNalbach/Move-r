@@ -60,8 +60,10 @@ struct pfp_integer_text_t {
  * @param reverse whether the output is computed for the reversed text
  * @param prefix prefix of the output files
  * @param prm parameters of pfp_rlbwt::build
+ * @param parsing_file if it is not empty, the file with the prefix-free parsing of the reversed text, from which the
+ *        output is computed (see pfp_rlbwt::build_reversed); then reverse is true
  */
 void build_rlbwt_pfp_integer(const pfp_integer_text_t& input, uint64_t offset, bool reverse,
-    const std::string& prefix, const pfp_rlbwt::params& prm);
+    const std::string& prefix, const pfp_rlbwt::params& prm, const std::string& parsing_file);
 
 #endif // MOVE_R_MOVE_R_CONSTRUCTION_PFP_INTEGER_HPP
