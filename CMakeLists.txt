@@ -216,6 +216,11 @@ if(MOVE_R_BUILD_TESTS)
     move_r_add_tool("test-${s}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-${s}.cpp"
       "${CMAKE_BINARY_DIR}/tests/" string_utils_test)
     gtest_discover_tests("test-${s}")
+
+    # MinGW: GCC defines the function that initializes an inline thread_local variable in every object file
+    if(MINGW)
+      target_link_options("test-${s}" PRIVATE LINKER:--allow-multiple-definition)
+    endif()
   endforeach()
 
   target_link_libraries(test-move-r PRIVATE test_move_r_instantiations)

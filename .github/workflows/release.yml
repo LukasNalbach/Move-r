@@ -1,0 +1,22 @@
+# builds and tests the packages of a release and creates a draft of the release, which has to be published by hand
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: the name and tag of the release, e.g. 2027-01-31
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: LukasNalbach/string-utils/.github/workflows/release-project.yml@main
+    permissions:
+      contents: write
+    with:
+      name: ${{ inputs.name }}
+      prefix: MOVE_R

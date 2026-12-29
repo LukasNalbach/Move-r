@@ -111,10 +111,10 @@ uint64_t move_r<support>::input_length(const move_r_input_view& T, const move_r_
     if (params.fasta.read_once != nullptr) {
         if (params.mode != _pfp)
             throw std::invalid_argument("move_r: only the construction mode pfp reads a FASTA file once");
-        return std::filesystem::file_size(params.input_file) + 1;
+        return input_file_size(params.input_file) + 1;
     }
 
-    const uint64_t bytes = std::filesystem::file_size(params.input_file);
+    const uint64_t bytes = input_file_size(params.input_file);
     if (bytes % T.symbol_width() != 0)
         throw std::runtime_error("move_r: input-file size is not a multiple of its symbol width");
     return bytes / T.symbol_width() + 1;

@@ -185,7 +185,9 @@ void run_mem_interval_queries(const move_r<support>& index)
                 }
             },
             [&](const match_context_t& ctx, std::vector<uint48_t>& occ) {
-                if constexpr (query_support == LOCATE) occ = index.locate(ctx.match);
+                if constexpr (index_t::supports_multiple_locate) {
+                    if constexpr (query_support == LOCATE) occ = index.locate(ctx.match);
+                }
             },
             [&](std::ostream& out) { index.log_data_structure_sizes(out); });
     };

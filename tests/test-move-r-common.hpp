@@ -137,17 +137,16 @@ std::vector<value_t> read_values(const std::string& file)
 }
 
 /**
- * @brief writes an input to a new temporary file
+ * @brief writes an input to a new temporary file in a random format (see write_random_format)
  * @param input the input
+ * @param gen random number generator
  * @return the path of the file
  */
-template <typename inp_t>
-std::string write_temporary_input(const inp_t& input)
+template <typename inp_t, typename gen_t>
+std::string write_temporary_input(const inp_t& input, gen_t& gen)
 {
     std::string input_file = temporary_file_path("move-r-test-");
-    direct_ofstream out(input_file);
-    out.write(reinterpret_cast<const char*>(input.data()), input.size() * sizeof(typename inp_t::value_type));
-    out.close();
+    write_random_format(input_file, { reinterpret_cast<const char*>(input.data()), input.size() * sizeof(typename inp_t::value_type) }, gen);
     return input_file;
 }
 
@@ -158,8 +157,11 @@ std::string write_temporary_input(const inp_t& input)
  */
 inline void remove_input_file_and_pfp_cache(const std::string& input_file)
 {
+    // the path of the cache depends on the chosen samples of an AGC archive (see input_cache_base)
+    const std::string cache = move_r<>::pfp_cache_path(input_file, _pfp);
+    forget_input(input_file);
     std::filesystem::remove(input_file);
-    std::filesystem::remove(move_r<>::pfp_cache_path(input_file, _pfp));
+    std::filesystem::remove(cache);
 }
 
 /**
@@ -401,7 +403,7 @@ struct move_r_adapter {
             + ", context share " + std::to_string(params.context_table_share)
             + (params.documents != nullptr ? document_params_label(params) : "");
 
-        return !fasta.path.empty() ? build_from_fasta(params, gen) : build_from_width(input, params, width, from_file);
+        return !fasta.path.empty() ? build_from_fasta(params, gen) : build_from_width(input, params, width, from_file, gen);
     }
 
     /**
@@ -411,8 +413,10 @@ struct move_r_adapter {
      * @param params the parameters of the construction
      * @param width the width of the symbols in bytes (one of MOVE_R_FOR_EACH_INPUT_WIDTH)
      * @param from_file whether the input is written to a temporary file, which the index is built from
+     * @param gen random number generator
      */
-    static index_t build_from_width(inp_t& input, move_r_params params, uint64_t width, bool from_file)
+    template <typename gen_t>
+    static index_t build_from_width(inp_t& input, move_r_params params, uint64_t width, bool from_file, gen_t& gen)
     {
         std::optional<index_t> index;
 
@@ -424,7 +428,7 @@ struct move_r_adapter {
             }();
             // the symbol type is passed to the constructor with the empty container symbol_type
             std::remove_cvref_t<decltype(symbols)> symbol_type;
-            params.input_file = from_file ? write_temporary_input(symbols) : "";
+            params.input_file = from_file ? write_temporary_input(symbols, gen) : "";
             index.emplace(from_file ? symbol_type : symbols, params);
             if (from_file) remove_input_file_and_pfp_cache(params.input_file);
         };
@@ -453,7 +457,7 @@ struct move_r_adapter {
         cli.fasta_mode = true;
         cli.fasta_alphabet = fasta.alphabet;
         cli.path_input_files = { fasta.path };
-        cli.input_bytes = std::filesystem::file_size(fasta.path);
+        cli.input_bytes = input_file_size(fasta.path);
         const bool pfp_fails = gen() % 2 == 0;
         fasta_cli_t fasta_cli(cli);
         fasta_cli.scan(gen() % 2 == 0);
@@ -848,10 +852,10 @@ struct move_r_adapter {
         if constexpr (sizeof(sym_t) == 1) {
             if (!std::all_of(input.begin(), input.end(), [](sym_t c) { return kmer_filter::code(uint8_t(c)) < 4; })) return;
             // the filter is built from a FASTA file with the input as its only sequence
-            const std::string fasta_file = write_temporary_input(">\n" + std::string(input.begin(), input.end()));
+            const std::string fasta_file = write_temporary_input(">\n" + std::string(input.begin(), input.end()), gen);
             const uint64_t k = random_log_uniform_size(1, max_filter_kmer_length, gen);
             const kmer_filter filter({ fasta_file }, k, 1 + gen() % max_filter_bits_per_kmer, 1 + gen() % max_filter_num_hashes, 1);
-            std::filesystem::remove(fasta_file);
+            remove_input_file_and_pfp_cache(fasta_file);
             kmer_filter::fragmenter fragmenter(filter);
             ASSERT_NO_FATAL_FAILURE(check_mems(k + gen() % mems_max_min_length,
                 " in its fragments, k = " + std::to_string(k), fragmenter));

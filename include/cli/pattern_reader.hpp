@@ -48,6 +48,7 @@
 #include <vector>
 
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 
 // throws the error about a malformed header of a pizza&chili patterns file
 [[noreturn]] inline void throw_header_error()
@@ -125,7 +126,8 @@ inline std::pair<uint64_t, uint64_t> read_patterns_header(std::istream& patterns
 
 // the description of a patterns file in the help texts of the command-line tools (see pattern_reader)
 inline const std::string patterns_file_help = "the patterns, in pizza&chili, FASTA or FASTQ format or one per line "
-    "(detected from the input; a file of one pattern per line whose first pattern starts with '>' is read as FASTA)";
+    "(detected from the input; a file of one pattern per line whose first pattern starts with '>' is read as FASTA), also "
+    "compressed with gzip (only a file, not stdin)";
 
 /**
  * @brief reads patterns in one of four formats, which is detected from the input: pizza&chili (a first line
@@ -154,12 +156,17 @@ public:
 
     /**
      * @brief opens the input
-     * @param path the file to read from; "" or "-" reads from stdin
+     * @param path the file to read from (compressed files are decompressed, see input_reader); "" or "-" reads from
+     *        stdin
      */
     explicit pattern_reader(const std::string& path)
     {
         if (path.empty() || path == "-") {
             in = &std::cin;
+        } else if (format_of_input(path) != input_format::plain) {
+            size = input_file_size(path);
+            decoded = std::make_unique<input_stream>(path);
+            in = decoded.get();
         } else {
             file = std::make_unique<std::ifstream>(path, std::ios::binary);
             failed = !file->good();
@@ -181,7 +188,7 @@ public:
             const uint64_t pattern_bytes = header.size() + 1
                 + uint64_t(std::max<int64_t>(num, 0)) * uint64_t(std::max<int64_t>(len, 0));
 
-            if (num >= 1 && len >= 1 && (file == nullptr || size >= pattern_bytes)) {
+            if (num >= 1 && len >= 1 && (in == &std::cin || size >= pattern_bytes)) {
                 fmt = _pizza_chili;
                 count = num;
                 length = len;
@@ -215,12 +222,13 @@ public:
     // returns the length of the patterns, if the format states it (pizza&chili), else 0
     inline uint64_t pattern_length() const { return length; }
 
-    // returns the size of the input in bytes, if it is a file, else 0
+    // returns the (uncompressed) size of the input in bytes, if it is a file, else 0
     inline uint64_t file_bytes() const { return size; }
 
-    // returns the number of bytes of the input read so far, if it is a file, else 0
+    // returns the number of (uncompressed) bytes of the input read so far, if it is a file, else 0
     inline uint64_t bytes_read()
     {
+        if (decoded != nullptr) return decoded->read_pos();
         if (file == nullptr) return 0;
         const std::streamoff pos = file->tellg();
         return pos < 0 ? size : uint64_t(pos);
@@ -311,13 +319,14 @@ protected:
         return bool(std::getline(*in, l));
     }
 
-    std::unique_ptr<std::ifstream> file; // the file, unless the input is stdin
+    std::unique_ptr<std::ifstream> file; // the file, unless the input is stdin or compressed
+    std::unique_ptr<input_stream> decoded; // the file, if it is compressed
     std::istream* in = nullptr; // the input
     format_t fmt = _lines;
     bool failed = false; // true <=> the input could not be opened
     uint64_t count = 0; // the number of patterns (pizza&chili)
     uint64_t length = 0; // the length of the patterns (pizza&chili)
-    uint64_t size = 0; // the size of the input in bytes, if it is a file, else 0
+    uint64_t size = 0; // the (uncompressed) size of the input in bytes, if it is a file, else 0
     uint64_t index = 0; // the index of the next pattern
     std::string line; // the next line of a FASTA file (its header), if it has been read already
     std::vector<std::string> buffered; // the lines read to detect the format, which are read again by next()

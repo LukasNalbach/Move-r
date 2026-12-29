@@ -722,7 +722,7 @@ struct naive_score_t {
 inline std::vector<uint64_t> reference_scored_prefixes(std::span<const uint8_t> P, std::span<const uint8_t> text,
     const naive_model_costs& costs, const naive_score_t& score)
 {
-    std::vector<uint64_t> result(std::min(text.size(), P.size() + costs.bound) + 1, costs.bound + 1);
+    std::vector<uint64_t> result(std::min<uint64_t>(text.size(), P.size() + costs.bound) + 1, costs.bound + 1);
     cigar_t<uint8_t> path;
 
     auto visit = [&](auto&& self, uint64_t i, uint64_t j, last_operation_t prev, const model_alignment_t& alignment) -> void {

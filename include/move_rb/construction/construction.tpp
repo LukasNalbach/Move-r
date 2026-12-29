@@ -32,6 +32,7 @@
 #ifndef MOVE_R_MOVE_RB_CONSTRUCTION_CONSTRUCTION_TPP
 #define MOVE_R_MOVE_RB_CONSTRUCTION_CONSTRUCTION_TPP
 
+#include <misc/input_reader.hpp>
 #include <move_rb/move_rb.hpp>
 
 template <move_r_support support>
@@ -55,7 +56,7 @@ move_rb<support>::move_rb(inp_t_& input, move_r_params params, bool log_summary)
            size is used as an upper bound on the text length until the forward index has been built (see
            take_fasta_read_once) */
         n = params.fasta.text_len != 0 ? params.fasta.text_len + 1
-                                        : std::filesystem::file_size(params.input_file) + 1;
+                                        : input_file_size(params.input_file) + 1;
 
         no_init_vector<view_sym_t> file_buffer;
         move_r_input_view view(file_buffer);

@@ -217,7 +217,7 @@ void apm_edit<idx_t, query_support>::locate_at_text_ends_impl(const inp_t& P, ui
         }
     };
 
-    report_window(P, left, [left_beg](uint64_t) { return left_beg; }, false);
+    report_window(P, left, [beg = left_beg](uint64_t) { return beg; }, false);
     inp_t P_rev(P.rbegin(), P.rend()), right_rev(right.rbegin(), right.rend());
     report_window(P_rev, right_rev, [n](uint64_t len) { return n - len; }, true);
 }
@@ -812,7 +812,7 @@ void apm_edit<idx_t, query_support>::flush_cluster(cluster_t& cluster, uint64_t 
     // adds the local minima with at least k_min errors to the result (see add_result)
     auto report_at_end = [&]() {
         cluster.local_minima(minima, at_separator);
-        for (auto& node_cur : minima) if (node_cur.ctx.errors() >= k_min) add_result(result, node_cur);
+        for (auto& node_cur : minima) if (node_cur.ctx.errors() >= k_min) add_result(data.result, node_cur);
     };
 
     // after the last step, at an outer part or before a direction switch, continue from each local minimum

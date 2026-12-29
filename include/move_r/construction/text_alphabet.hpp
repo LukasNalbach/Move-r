@@ -46,6 +46,7 @@
 #include <omp.h>
 
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/log.hpp>
 #include <misc/memory.hpp>
 #include <misc/utils.hpp>
@@ -53,7 +54,7 @@
 
 /**
  * @brief counts the occurrences of each byte in the first length bytes of a file; each thread reads its section
- *        of the file in blocks (see direct_reader)
+ *        of the file in blocks (see input_reader)
  * @param file_name name of the file
  * @param length number of bytes to count (from the start of the file)
  * @param p the number of threads to use
@@ -70,7 +71,7 @@ inline void count_bytes_of_file(const std::string& file_name, uint64_t length, u
         const uint64_t i_p = uint64_t(omp_get_thread_num());
         const uint64_t threads = uint64_t(omp_get_num_threads());
         std::vector<uint64_t>& freq = freq_thr[i_p];
-        direct_reader file(file_name);
+        input_reader file(file_name);
 
         // the section [from..to-1] of thread i_p
         const uint64_t from = (length * i_p) / threads;

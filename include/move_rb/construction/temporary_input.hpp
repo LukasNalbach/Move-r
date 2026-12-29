@@ -36,6 +36,7 @@
 #include <string>
 #include <system_error>
 
+#include <misc/input_reader.hpp>
 #include <pfp_rlbwt/pfp_rlbwt.hpp>
 
 /**
@@ -49,7 +50,8 @@ inline void remove_temporary_input(const std::string& input_file)
     if (input_file.empty()) return;
 
     // the input file and its caches (see move_r::pfp_cache_path)
-    const std::string cache = input_file + pfp_rlbwt::ext_runs;
+    const std::string cache = input_cache_base(input_file) + pfp_rlbwt::ext_runs;
+    forget_input(input_file);
     for (const std::string& file : { input_file, cache, cache + "-rev" }) std::filesystem::remove(file, ec);
 }
 

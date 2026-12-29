@@ -44,6 +44,7 @@
 #include <misc/cli_help.hpp>
 #include <misc/fasta.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <cli/index_cli.hpp>
 #include <misc/log.hpp>
 #include <misc/utils.hpp>
@@ -58,7 +59,7 @@ inline constexpr uint64_t kmer_pattern_bytes_per_entry = 16;
 inline uint64_t pattern_file_bytes(const std::string& path)
 {
     std::error_code error;
-    const uint64_t bytes = std::filesystem::is_regular_file(path, error) ? std::filesystem::file_size(path, error) : 0;
+    const uint64_t bytes = std::filesystem::is_regular_file(path, error) ? input_file_size(path) : 0;
     return error || bytes == 0 ? std::numeric_limits<uint64_t>::max() : bytes;
 }
 

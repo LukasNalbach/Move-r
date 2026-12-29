@@ -50,6 +50,7 @@
 #include <misc/cli_help.hpp>
 #include <misc/fasta.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/log.hpp>
 #include <misc/parse.hpp>
 #include <misc/temp_files.hpp>
@@ -69,6 +70,7 @@ struct build_cli_t {
     fasta_option fasta = fasta_option::detect; // -fasta
     bool fasta_mode = false; // whether the input files are read in the FASTA mode (see read_input_files)
     std::string fasta_alphabet = std::string(fasta_default_alphabet); // -alphabet
+    agc_samples samples; // -agc-samples, -agc-exclude
     bool reorder_alphabet = true; // false <=> -keep-order (see move_r_params::reorder_alphabet)
     std::string index_base_name; // -o (default: the first input file)
     // the input files; more than one only in the FASTA mode, then they are concatenated
@@ -78,7 +80,7 @@ struct build_cli_t {
     direct_ofstream measurement_file_mds; // -m-mds
     std::string path_index_file; // the file the index is written to
     direct_ofstream index_file; // the stream of path_index_file
-    uint64_t input_bytes = 0; // the total size of the input files in bytes
+    uint64_t input_bytes = 0; // the total (uncompressed) size of the input files in bytes
 
     // returns the measurement file of -m (nullptr if -m is not given)
     std::ostream* measurement() { return measurement_file.is_open() ? &measurement_file : nullptr; }
@@ -101,7 +103,8 @@ inline double read_nonnegative_number(cli_arguments& args, const std::string& op
 }
 
 /**
- * @brief reads one of the options -o, -p, -balance, -c, -m, -m-mds, -fasta, -alphabet and -keep-order
+ * @brief reads one of the options -o, -p, -balance, -c, -m, -m-mds, -fasta, -alphabet, -agc-samples, -agc-exclude and
+ *        -keep-order
  * @param args the arguments, positioned after the option
  * @param option the option
  * @param cli the options
@@ -137,7 +140,7 @@ inline bool read_build_option(cli_arguments& args, const std::string& option, bu
     } else if (option == "-keep-order") {
         cli.reorder_alphabet = false;
     } else {
-        return false;
+        return read_agc_option(args, option, cli.samples);
     }
 
     return true;
@@ -146,7 +149,7 @@ inline bool read_build_option(cli_arguments& args, const std::string& option, bu
 /**
  * @brief reads the input files (the remaining arguments) and sets fasta_mode (with -fasta auto: whether all input files
  *        start like FASTA files, see starts_like_fasta), index_base_name (if -o is not given), text_name (if -m is not
- *        given) and input_bytes
+ *        given) and input_bytes; the reading of compressed files is prepared (see prepare_input)
  * @param args the arguments, positioned at the first input file
  * @param cli the options
  * @throws usage_error if there is no input file, or several outside the FASTA mode; std::runtime_error
@@ -159,7 +162,8 @@ inline void read_input_files(cli_arguments& args, build_cli_t& cli)
 
     for (const std::string& file : cli.path_input_files) {
         if (!std::filesystem::is_regular_file(file)) throw std::runtime_error("cannot read " + file);
-        cli.input_bytes += std::filesystem::file_size(file);
+        choose_agc_samples(file, cli.samples);
+        cli.input_bytes += prepare_input(file, cli.num_threads);
     }
 
     cli.fasta_mode = std::all_of(cli.path_input_files.begin(), cli.path_input_files.end(),
@@ -185,7 +189,7 @@ inline void print_alphabet_option(help_printer& h, std::string_view default_alph
 }
 
 /**
- * @brief prints the options -fasta and -alphabet
+ * @brief prints the options -fasta, -alphabet, -agc-samples and -agc-exclude
  * @param h the help printer
  * @param fasta_explanation the explanation of -fasta
  */
@@ -193,6 +197,7 @@ inline void print_fasta_options(help_printer& h, const std::string& fasta_explan
 {
     h.option_fasta(fasta_explanation);
     print_alphabet_option(h);
+    h.option_agc_samples();
 }
 
 /**

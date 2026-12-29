@@ -63,7 +63,8 @@ void print_help(std::ostream& out)
         "directions.",
         "move-rb build [options] <input_file>...");
     h.group("arguments");
-    h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated");
+    h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated; "
+        + compressed_input_help);
     h.group("input");
     print_fasta_options(h, "FASTA mode: strip the header lines, replace each run of symbols outside the alphabet of "
         "-alphabet with one separator symbol, which cannot be matched, and store the names and boundaries of the sequences "

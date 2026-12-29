@@ -1753,16 +1753,14 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
     if (!use_pfp) params.mode = gen() % 2 == 0 ? _suffix_array : _suffix_array_space;
     else params.mode = _pfp;
 
-    // the index of a FASTA file is built from the file; half of the other byte inputs are written to a file and the
-    // index is built from the file (the pfp cache is written only for an input file, see move_r::pfp_cache_path)
+    // the index of a FASTA file is built from the file; half of the other byte inputs are written to a file (see
+    // write_random_format) and the index is built from the file (the pfp cache is written only for an input file, see
+    // move_r::pfp_cache_path)
     std::string input_file = fasta.path;
 
     if (byte_input && input_file.empty() && gen() % 2 == 0) {
         input_file = temporary_file_path("move-rb-test-");
-        direct_ofstream out(input_file);
-        ASSERT_TRUE(out.good()) << "could not write the input to " << input_file;
-        out.write(reinterpret_cast<const char*>(input.data()), n * sizeof(sym_t));
-        out.close();
+        write_random_format(input_file, { reinterpret_cast<const char*>(input.data()), n * sizeof(sym_t) }, gen);
     }
 
     params.input_file = input_file;
@@ -1846,8 +1844,8 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
     // build a second index from the pfp cache (the RLBWT and the SA samples) written by the first
     // construction and verify it against the references
     if (params.mode == _pfp && !input_file.empty()) {
-        EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-run-data")) << "the cache was not written";
-        EXPECT_TRUE(std::filesystem::exists(input_file + ".bwt-run-data-rev"))
+        EXPECT_TRUE(std::filesystem::exists(move_r<>::pfp_cache_path(input_file, _pfp))) << "the cache was not written";
+        EXPECT_TRUE(std::filesystem::exists(move_r<>::pfp_cache_path(input_file, _pfp, true)))
             << "the reverse cache was not written";
 
         // the cache stores the length and the sequences of the text of a FASTA file

@@ -39,7 +39,8 @@ make
 `cmake` downloads the git submodules. The command-line tools are written to `build/cli/` and the tests to `build/tests/`.
 
 The submodules used by the library are [string-utils](https://github.com/LukasNalbach/string-utils) (file I/O, logging,
-sorting, bit vectors; it includes sdsl-lite, libsais, ips4o, ips2ra, gtl, emhash, sux, malloc_count and googletest),
+sorting, bit vectors, compressed input files; it includes sdsl-lite, libsais, ips4o, ips2ra, gtl, emhash, sux,
+malloc_count, librapidarchive with zlib-ng, agc with zstd, and googletest),
 [move-data-structure](https://github.com/LukasNalbach/move-data-structure) (the move data structure),
 [rlz-ref](https://github.com/LukasNalbach/rlz-ref) (the RLZ of the differential suffix array),
 [pfp-rlbwt](https://github.com/LukasNalbach/pfp-rlbwt) (the run-length encoded BWT with prefix-free parsing),
@@ -55,7 +56,7 @@ compression of the BAM output).
 | `MOVE_R_BUILD_TESTS` | `OFF` | build the tests |
 | `MOVE_R_USE_MALLOC_COUNT` | `ON` | measure the peak memory usage with malloc_count |
 | `MOVE_R_MARCH_NATIVE` | `ON` | compile with `-march=native` |
-| `MOVE_R_STATIC_RUNTIME` | `ON` | Linux: link libstdc++, libgcc, libatomic and the OpenMP runtime statically, if they are installed as static libraries |
+| `MOVE_R_STATIC_RUNTIME` | `ON` | Linux: link libstdc++, libgcc, libatomic and the OpenMP runtime statically, macOS: libomp, if they are installed as static libraries |
 | `MOVE_R_STATIC_LIBC` | `OFF` | Linux: link the executables fully statically, also with the C library |
 | `MOVE_R_MARCH` | empty | without `MOVE_R_MARCH_NATIVE`: compile with `-march=<value>`, e.g. `x86-64-v2` or `x86-64-v3` for binaries that run on other CPUs (they check the CPU at start) |
 | `MOVE_R_ENABLE_LTO` | `OFF` | link-time optimization |
@@ -66,7 +67,7 @@ compression of the BAM output).
 ### macOS
 
 Apple Clang has no OpenMP runtime; install LLVM's `libomp` and the build tools with [Homebrew](https://brew.sh) (the
-compiler comes with Xcode or the Command Line Tools, `xcode-select --install`):
+compiler comes with Xcode or the Command Line Tools, version 26 or later, `xcode-select --install`):
 
 ```shell
 brew install cmake ninja libomp
@@ -108,9 +109,14 @@ a mode. A build mode writes the index to `<input_file>.<tool>[-<support>]` (anot
 (one or more files): each header line is replaced by a separator symbol, which no pattern matches, and the symbols of
 the sequences are kept after upper-casing, also `N` and the other IUPAC codes. With `-alphabet <symbols>`, each run of
 symbols outside the alphabet is replaced by one separator symbol, so the positions in a sequence no longer are those
-in the file. Patterns are read in the Pizza&Chili format, as FASTA, FASTQ or one per line, or from stdin. The
-query modes run on all available threads (another number can be given with `-p`); with `-m <file> <name>`,
-`RESULT key=value ...` lines are appended to a file.
+in the file. Patterns are read in the Pizza&Chili format, as FASTA, FASTQ or one per line, or from stdin. Texts and
+patterns can be compressed with gzip or bgzip; they are decompressed in parallel while they are read, and nothing is
+unpacked to the disk. A build mode also reads an [AGC](https://github.com/refresh-bio/agc) archive, as the FASTA file with
+all samples in the order of `agc listset`, and keeps only the compressed archive in memory; `-agc-samples <names>` selects
+samples and `-agc-exclude <names>` leaves samples out (names separated by commas, in which `*` stands for any string), e.g.
+`move-rb build -agc-exclude 'GRCh38*,chm13*' genomes.agc`. The compressed files are recognized by their content. The query
+modes run on all available threads (another number can be given with `-p`); with `-m <file> <name>`, `RESULT key=value ...`
+lines are appended to a file.
 The construction writes its temporary files next to the input file, or if its path contains no directory, into the
 directory `MOVE_R_TMPDIR` (default: the temporary directory of the system).
 

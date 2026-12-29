@@ -61,6 +61,7 @@
 #include <misc/utils.hpp>
 #include <misc/parse.hpp>
 #include <misc/portable_layout.hpp>
+#include "test-compressed-input.hpp"
 #include "test-inputs.hpp"
 #include <misc/log.hpp>
 #include <cli/pattern_reader.hpp>
@@ -745,8 +746,8 @@ static void verify_lcp_interval_minima(gen_t& gen)
     }
 }
 
-// writes random patterns in a random one of the four formats of pattern_reader to a file and checks that they are
-// read back with their names
+// writes random patterns in a random one of the four formats of pattern_reader to a file, which can be compressed (see
+// write_random_format), and checks that they are read back with their names
 void verify_pattern_reader(uint64_t max_size)
 {
     enum format_t : uint8_t { pizza_chili, fasta, fastq, lines, num_formats };
@@ -812,7 +813,7 @@ void verify_pattern_reader(uint64_t max_size)
     temporary_files temporary;
     const std::string path = temporary_file_path("test-pattern-reader-");
     temporary.paths.push_back(path);
-    std::ofstream(path, std::ios::binary) << file;
+    write_random_format(path, file, gen);
     std::vector<pattern_reader::pattern_t> patterns;
     ASSERT_TRUE(read_all_patterns(path, patterns));
     ASSERT_EQ(patterns.size(), expected.size()) << "format " << int(format);

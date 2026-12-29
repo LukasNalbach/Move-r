@@ -792,13 +792,13 @@ public:
      * @param input_file file the index is built from
      * @param mode construction mode
      * @param reversed whether the index of the reversed input is built (see move_r_params)
-     * @return input_file + ".bwt-run-data" (or ".bwt-run-data-rev" if reversed); empty if no runs file is written in
-     *         the mode or input_file is empty
+     * @return input_cache_base(input_file) + ".bwt-run-data" (or ".bwt-run-data-rev" if reversed); empty if no runs file
+     *         is written in the mode or input_file is empty
      */
     static std::string pfp_cache_path(const std::string& input_file, move_r_construction_mode mode, bool reversed = false)
     {
         if (!move_r_builds_runs_file(mode) || input_file.empty()) return "";
-        return input_file + pfp_rlbwt::ext_runs + (reversed ? "-rev" : "");
+        return input_cache_base(input_file) + pfp_rlbwt::ext_runs + (reversed ? "-rev" : "");
     }
 
     /**

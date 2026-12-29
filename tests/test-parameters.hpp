@@ -35,7 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <fstream>
+#include <filesystem>
 #include <limits>
 #include <random>
 #include <string>
@@ -47,6 +47,7 @@
 #include <misc/temp_files.hpp>
 #include <move_data_structure/move_data_structure.hpp>
 #include <move_r/construction/text_alphabet.hpp>
+#include "test-compressed-input.hpp"
 #include "test-fasta.hpp"
 #include "test-inputs.hpp"
 
@@ -131,7 +132,7 @@ struct fasta_input_file {
 };
 
 /**
- * @brief writes a random FASTA file of at most max_n bytes of sequences (see random_fasta_file) to a new temporary
+ * @brief writes a random FASTA file of at most max_n bytes of sequences (see write_random_fasta_file) to a new temporary
  *        file, if its text with a random alphabet (see random_fasta_alphabet) has at least min_n symbols and a byte
  *        alphabet (see byte_alphabet_fits), else returns no file
  * @param min_n the smallest length of the text
@@ -143,14 +144,19 @@ inline fasta_input_file random_fasta_input(uint64_t min_n, uint64_t max_n, gen_t
 {
     fasta_input_file fasta;
     fasta.alphabet = random_fasta_alphabet(gen);
-    const std::string file = random_fasta_file(max_n, num_byte_values - 1, gen);
+    fasta.path = temporary_file_path("move-r-test-fasta-");
+    const std::string file = write_random_fasta_file(fasta.path, max_n, num_byte_values - 1, gen);
     fasta.text = reference_fasta_text(file, fasta_transform(fasta.alphabet, fasta_separator_symbol));
     std::vector<bool> occurs(num_byte_values, false);
     for (char c : fasta.text) occurs[uint8_t(c)] = true;
     const uint64_t sigma = std::count(occurs.begin(), occurs.end(), true);
-    if (fasta.text.size() < std::max<uint64_t>(min_n, 1) || sigma > num_byte_values - move_r_min_mapped_symbol_pfp) return {};
-    fasta.path = temporary_file_path("move-r-test-fasta-");
-    std::ofstream(fasta.path, std::ios::binary) << file;
+
+    if (fasta.text.size() < std::max<uint64_t>(min_n, 1) || sigma > num_byte_values - move_r_min_mapped_symbol_pfp) {
+        forget_input(fasta.path);
+        std::filesystem::remove(fasta.path);
+        return {};
+    }
+
     return fasta;
 }
 

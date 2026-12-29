@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <move_r/construction/pfp_integer.hpp>
 
 namespace {
@@ -63,7 +64,7 @@ private:
 
     private:
         const integer_source& src;
-        direct_reader file; // reads the file (if the text is not in memory)
+        input_reader file; // reads the file (if the text is not in memory)
         std::vector<uint64_t> effective; // the effective symbols of the symbols read from the file
     };
 

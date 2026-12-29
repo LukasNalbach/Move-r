@@ -40,6 +40,7 @@
 #include <hash_table6.hpp>
 #include <misc/fasta.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <move_r/construction/text_alphabet.hpp>
 #include <pfp_rlbwt/pfp_rlbwt.hpp>
 
@@ -252,8 +253,7 @@ void move_rb<support>::prepare_input(build_state_t& st)
 
             if (num_read != n - 1)
                 throw std::runtime_error("move_rb: the FASTA file changed while it was being read");
-        } else if (!read_file_in_blocks(st.input_file_name, n - 1, input.data(),
-                       ignore_block, 64 * 1024 * 1024, &prog)) {
+        } else if (!read_input(st.input_file_name, n - 1, input.data(), st.params.num_threads, &prog)) {
             throw std::runtime_error("move_rb: cannot read the input file " + st.input_file_name);
         }
 
@@ -268,6 +268,7 @@ void move_rb<support>::prepare_input(build_state_t& st)
         write_in_chunks(input_ofile, input.data(), n - 1, &prog);
         prog.finish();
         input_ofile.close();
+        set_plain_input(st.input_file_name);
 
         st.finish_phase("time_write_input");
     }

@@ -42,6 +42,7 @@
 #include <misc/hash.hpp>
 #include <misc/memory.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <omp.h>
 #include <ostream>
 #include <span>
@@ -99,7 +100,7 @@ protected:
     template <typename fnc_t>
     void for_each_kmer(const std::string& file, uint64_t num_threads, fnc_t fnc) const
     {
-        const uint64_t size = std::filesystem::file_size(file);
+        const uint64_t size = input_file_size(file);
         const kmer_t kmer_mask = _k == 64 ? ~kmer_t(0) : (kmer_t(1) << (2 * _k)) - 1;
         constexpr uint64_t read_block_size = huge_page_bytes; // number of bytes read at once (one O_DIRECT read)
 
@@ -108,7 +109,7 @@ protected:
         starts[0] = 0;
 
         {
-            direct_reader reader(file);
+            input_reader reader(file);
 
             for (uint64_t t = 1; t < num_threads; t++) {
                 uint64_t pos = std::max(starts[t - 1], t * size / num_threads);
@@ -120,7 +121,7 @@ protected:
         #pragma omp parallel for num_threads(num_threads) schedule(static, 1)
         for (uint64_t t = 0; t < num_threads; t++) {
             if (starts[t] >= starts[t + 1]) continue;
-            direct_reader reader(file);
+            input_reader reader(file);
             kmer_t kmer = 0;
             uint64_t len = 0; // number of symbols of A, C, G and T in a row that end at the current byte
             uint64_t num_after_chunk = 0; // number of symbols read after the end of the chunk

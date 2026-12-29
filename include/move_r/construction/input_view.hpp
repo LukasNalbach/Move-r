@@ -33,6 +33,7 @@
 #define MOVE_R_MOVE_R_CONSTRUCTION_INPUT_VIEW_HPP
 
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/utils.hpp>
 #include <misc/hash.hpp>
 #include <misc/sort.hpp>
@@ -421,14 +422,14 @@ public:
     {
         // each thread counts the symbols of a range of the file; the counts are added up afterwards
         std::vector<tsl::sparse_map<key_t, uint64_t, wide_hash>> counts(p);
-        const uint64_t symbols_per_read = direct_reader::block / sizeof(sym_t);
+        const uint64_t symbols_per_read = input_reader::block / sizeof(sym_t);
 
         #pragma omp parallel num_threads(p)
         {
             const uint64_t i_p = omp_get_thread_num();
             const uint64_t beg = i_p * (n - 1) / p;
             const uint64_t end = (i_p + 1) * (n - 1) / p;
-            direct_reader file(path);
+            input_reader file(path);
 
             for (uint64_t pos = beg; pos < end; pos += symbols_per_read) {
                 const uint64_t len = std::min(symbols_per_read, end - pos);

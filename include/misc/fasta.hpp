@@ -49,6 +49,7 @@
 #include <data_structures/fasta_sequence_data.hpp>
 #include <fasta/alphabet.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/log.hpp>
 #include <misc/memory.hpp>
 #include <pfp_rlbwt/fasta.hpp>
@@ -225,7 +226,7 @@ inline pfp_rlbwt::fasta_scan scan_fasta_file(const std::string& path, const pfp_
 {
     fasta_sequence_collector collect { text_start, seq_starts, seq_names };
 
-    return pfp_rlbwt::scan_fasta_lines<fasta_chunk_t>([&] { return direct_reader(path); }, transform, prm,
+    return pfp_rlbwt::scan_fasta_lines<fasta_chunk_t>([&] { return input_reader(path); }, transform, prm,
         [&](fasta_chunk_t& chunk, uint64_t shift) { collect(chunk, shift); });
 }
 
@@ -312,7 +313,7 @@ inline uint64_t read_fasta_into(const std::vector<std::string>& in_paths, uint8_
 
     for (const std::string& in_path : in_paths) {
         const pfp_rlbwt::fasta_scan file = pfp_rlbwt::scan_fasta_lines<pfp_rlbwt::fasta_chunk>(
-            [&] { return direct_reader(in_path); }, transform, { .num_threads = num_threads }, [](auto&&...) { });
+            [&] { return input_reader(in_path); }, transform, { .num_threads = num_threads }, [](auto&&...) { });
         read_fasta_text(in_path, transform, file, dst + written, num_threads);
         written += file.text_size;
     }

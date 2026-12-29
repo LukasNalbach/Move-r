@@ -34,6 +34,7 @@
 
 #include <misc/sort.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/utils.hpp>
 #include <move_r/construction/text_alphabet.hpp>
 #include <move_r/construction/construction.hpp>
@@ -221,8 +222,7 @@ void move_r<support>::construction::read_t_from_file(
     phase_progress prog(params.log, (n - 1) * inp_width);
 
     // the pages of the file are dropped from the page cache while it is read (see read_file_in_blocks)
-    if (!read_file_in_blocks(T_file_name, (n - 1) * inp_width, T_inp.data(),
-            ignore_block, 64 * 1024 * 1024, &prog)) {
+    if (!read_input(T_file_name, (n - 1) * inp_width, T_inp.data(), p, &prog)) {
         throw std::runtime_error("move_r: cannot read the input file " + T_file_name);
     }
 

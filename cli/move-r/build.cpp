@@ -63,7 +63,8 @@ void print_help(std::ostream& out)
     help_printer h(out);
     h.intro("move-r build: builds a move-r index of a text.", "move-r build [options] <input_file>...");
     h.group("arguments");
-    h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated");
+    h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated; "
+        + compressed_input_help);
     h.group("input");
     print_fasta_options(h, "FASTA mode: strip the header lines and replace each run of symbols outside the alphabet of "
         "-alphabet with one separator symbol, which cannot be matched");
@@ -228,7 +229,8 @@ void print_multi_mums_help(std::ostream& out)
         "documents and in no other) and cannot be extended in either direction. No index is written.",
         "move-r multi-mums [options] <input_file>...");
     h.group("arguments");
-    h.option("<input_file>...", "", "the text: one or more FASTA files, which are concatenated");
+    h.option("<input_file>...", "", "the text: one or more FASTA files, which are concatenated; "
+        + compressed_input_help);
     h.group("input");
     print_fasta_options(h, "FASTA mode: strip the header lines and replace each run of symbols outside the alphabet of "
         "-alphabet with one separator symbol, which cannot be matched");

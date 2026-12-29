@@ -89,8 +89,8 @@ void move_rb<support>::extend_context_t<query_support>::prepare_extend_all()
     cur = 0;
 
     // starts the enumeration of syms; skips the terminator, which occupies one position of the reverse interval
-    auto start_symbol_list = [&]() {
-        b_R_nxt = b_R;
+    auto start_symbol_list = [&, first_b_R = b_R]() {
+        b_R_nxt = first_b_R;
 
         if constexpr (!terminator) {
 
