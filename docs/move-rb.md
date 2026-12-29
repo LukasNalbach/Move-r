@@ -1,12 +1,16 @@
 # Move-rb in C++
 
-`move_rb<support>` (header `move_rb/move_rb.hpp`) is the bi-directional index of a text T: a move-r index of T and one
-of the reversed text T^R. A search context of a pattern P can be extended by a symbol on both sides. With the index,
-patterns are matched approximately with search schemes, and the documents containing a pattern are listed. Link your
-target with `move_r` (see the [main README](../README.md#c-usage)).
+`move_rb<support>` (header `move_rb/move_rb.hpp`) is a bi-directional index of a text T. In contrast to
+[`move_r`](move-r.md), it can extend a pattern P on both sides during a search. For this purpose, it contains a Move-r
+index of T and one of the reversed text T^R.
 
-Every block below is a complete program. A comment `// -> x` at the end of a line or on the line above a statement
-shows the line the statement prints, `// ~> x` an output that depends on the build (e.g. a size).
+The index finds the occurrences of a pattern, also with errors, and the documents that contain a pattern. It also
+computes MEMs, MUMs and matching statistics.
+
+The [main README](../README.md#c-usage) describes how to link a program with the library.
+
+Every code block in this document is a complete program. A comment `// -> x` at the end of a line or above a statement
+shows the line that the statement prints. A comment `// ~> x` shows an output that depends on the build, e.g. a size.
 
 ## Contents
 
@@ -17,18 +21,29 @@ shows the line the statement prints, `// ~> x` an output that depends on the bui
 - [BWT, suffix array and text](#bwt-suffix-array-and-text)
 - [MEMs, MUMs and matching statistics](#mems-mums-and-matching-statistics)
 - [Approximate pattern matching](#approximate-pattern-matching)
+  - [Search schemes](#search-schemes)
+  - [Counting and locating](#counting-and-locating)
+  - [Your own search schemes](#your-own-search-schemes)
+  - [Error models](#error-models)
+  - [Scores](#scores)
+  - [Scores of CRISPR guides](#scores-of-crispr-guides)
 - [Documents](#documents)
 
 ## Construction
 
-The template parameter `support` is `_count`, `_locate_one` (one occurrence per pattern), `_locate_move` (default;
-locate with M_Phi_inv) or `_locate_rlzsa` (locate with an RLZ of the differential suffix array).
+The template parameter `support` selects how occurrences are located:
 
-The construction parameters are those of move-r (`move_r_params`, see [move-r.md](move-r.md#construction)) and these:
+- `_count`: the index only counts occurrences.
+- `_locate_one`: the index locates one occurrence per pattern.
+- `_locate_move` (default): the index locates all occurrences with the move data structure M_Phi_inv.
+- `_locate_rlzsa`: the index locates all occurrences with a relative Lempel-Ziv (RLZ) encoding of the differential
+  suffix array.
 
-- `context_table_share`: the maximum size of a table of the search contexts of all short patterns, at which a search
-  starts, as a fraction of the index size (default 0.05; 0: no table);
-- `documents`: the documents of the text (`_locate_move` and `_locate_rlzsa` only, see [Documents](#documents)).
+The construction parameters are those of [`move_r`](move-r.md#construction) (`move_r_params`), and these:
+
+- `context_table_share`: the maximum size of a table with the search contexts of all short patterns, as a fraction of
+  the index size (default 0.05; 0: no table). A search starts with a lookup in this table.
+- `documents`: the documents of the text (only for `_locate_move` and `_locate_rlzsa`, see [Documents](#documents)).
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -99,9 +114,14 @@ int main()
 
 ## Search contexts: extension, locate
 
-A search context stores the suffix array interval of P in T and of the reversed P in T^R. `empty_context<COUNT>()`
-returns a context that only counts, `empty_context<LOCATE>()` one that can also locate. `extend(c, dir)` returns the
-extended context and whether the extended pattern occurs (if not, the returned context is not valid).
+A search context represents a pattern P. It stores the suffix array interval of P in T and the suffix array interval of
+the reversed pattern in T^R. A search starts with an empty context:
+
+- `empty_context<COUNT>()` returns a context that can only count occurrences.
+- `empty_context<LOCATE>()` returns a context that can also locate them.
+
+`extend(c, dir)` returns the context of the extended pattern, and whether the extended pattern occurs in T. If it does
+not occur, the returned context is not valid.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -197,7 +217,7 @@ int main()
 
 ## BWT, suffix array and text
 
-`forward_index()` returns the move-r index of T (see [move-r.md](move-r.md)) and `backward_index()` the one of T^R.
+`forward_index()` returns the [Move-r index](move-r.md) of T, and `backward_index()` returns the one of T^R.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -222,12 +242,20 @@ int main()
 
 ## MEMs, MUMs and matching statistics
 
-A MEM (maximal exact match) of P is a substring of P that occurs in T and cannot be extended to the left or right
-without losing its occurrences in T; a MUM is a MEM that occurs once in T and once in P. `report_long_mems` and
-`report_mums` (header `move_r/mems/mems.hpp`) report the MEMs and MUMs of at least a minimum length with extensions
-only; the batched `report_long_mems` searches several patterns alternately, also reports the k-MEMs, and with the
-parameter `report_position` reports the matching statistics: for each position i of P, the longest substring of P that
-ends at i and occurs in T.
+These queries find the substrings of a pattern P that occur in T:
+
+- A MEM (maximal exact match) is a substring of P that occurs in T and cannot be extended to the left or right without
+  losing its occurrences in T.
+- A MUM (maximal unique match) is a MEM that occurs once in T and once in P.
+- The matching statistics contain, for each position i of P, the longest substring of P that ends at i and occurs in T.
+
+The functions `report_long_mems` and `report_mums` are in the header `move_r/mems/mems.hpp`. They report the MEMs and
+MUMs of at least a minimum length. `report_long_mems` can also search several patterns alternately. This variant has two
+further uses:
+
+- It can report the k-MEMs. A k-MEM occurs at least k times in T and cannot be extended without occurring fewer than k
+  times.
+- If the parameter `report_position` is given, it reports the matching statistics.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -264,8 +292,9 @@ int main()
 }
 ```
 
-For DNA, with a table of the search contexts of all strings over A, C, G, T up to a length k (`kmer_context_table`,
-header `move_r/mems/kmer_context_table.hpp`), the batched `report_long_mems` starts each search with one lookup.
+For DNA, the searches can start with a lookup in a `kmer_context_table` (header `move_r/mems/kmer_context_table.hpp`).
+This table contains the search contexts of all strings over A, C, G and T up to a length k. It can be passed to the
+variant of `report_long_mems` for several patterns.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -290,26 +319,36 @@ int main()
 
 ## Approximate pattern matching
 
-The occurrences of P with at most k errors under the Hamming distance (substitutions) or the edit distance
-(substitutions, insertions and deletions) are found with a search scheme (header `move_rb/apm/schemes/search_schemes.hpp`): P is
-split into parts, which are searched in several orders. The built-in schemes for k errors are `default_scheme(k)`,
-`balance_scheme(k)`, `pigeon_hole_scheme(k)`, `suffix_filter_scheme(k)` and `zero_one_scheme(k)`. The schemes of the
-literature that are given as tables (header `move_rb/apm/schemes/search_scheme_tables.hpp`: the minU schemes, the schemes of Columba,
-of Kianfar et al. and of Kucherov et al., ManBest and the 01*0 seeds) are returned by `table_scheme(family, k)` for the
-families in `search_scheme_families`. `default_scheme(k)` (header `move_rb/apm/schemes/default_scheme.hpp`) is the default of the
-command-line tools: the minU scheme for k = 0, ..., 7, the scheme of Columba for k = 8, ..., 13 and `balance_scheme(k)`
-for larger k. `parse_search_scheme` reads a scheme from its text (a line `p=<parts> k=<errors>` followed by one line
-`{pi} {L} {U}` per search, as in the tables). A scheme of your own must be complete for the edit
-distance: for every distribution of at most k errors over the parts and the boundaries of adjacent parts, some search
-accepts the numbers of errors it counts per part (after each step, their sum over the parts matched so far lies within
-the bounds of the step). An error inside a part is counted in this part; a deletion of text symbols between the last
-symbol of a part and the first symbol of the next part is counted in the one of the two parts that the search matches
-later. The built-in schemes and the tables are complete. An occurrence (`aprx_occ_t`) stores its
-position, its length and its number of errors; with the edit distance, its alignment does not start or end with a
-deletion. For the edit distance, `count_edit_dist` and `count_edit_dist_histogram` count the occurrences that `locate`
-reports without computing their positions (also with an index that cannot locate, without an error model); the
-command-line tool filters the occurrences of `locate` by their positions, so it can report fewer. A pattern is split
-into p parts of equal length, where p is the number of parts of the scheme.
+`move_rb` finds the occurrences of P with at most k errors. Under the Hamming distance, the errors are substitutions.
+Under the edit distance, they are substitutions, insertions and deletions.
+
+### Search schemes
+
+The search splits P into parts of equal length and searches the parts in several orders. A search scheme defines the
+number of parts, these orders and the numbers of errors that are allowed after each part. The following functions return
+a search scheme:
+
+- `default_scheme(k)` returns the scheme that the command-line tools use by default. This is the minU scheme for k = 0,
+  ..., 7, the scheme of Columba for k = 8, ..., 13 and `balance_scheme(k)` for larger k.
+- `balance_scheme(k)`, `pigeon_hole_scheme(k)`, `suffix_filter_scheme(k)` and `zero_one_scheme(k)` return other built-in
+  schemes for k errors.
+- `table_scheme(family, k)` returns a scheme of the literature that is given as a table. The families are listed in
+  `search_scheme_families`: the minU schemes, the schemes of Columba, of Kianfar et al. and of Kucherov et al., ManBest
+  and the 01*0 seeds.
+- `parse_search_scheme(text)` reads [your own scheme](#your-own-search-schemes) from a string.
+
+The directory `move_rb/apm/schemes/` contains the headers `default_scheme.hpp`, `search_schemes.hpp` and
+`search_scheme_tables.hpp` with these functions.
+
+### Counting and locating
+
+`locate` reports each occurrence as an `aprx_occ_t`, which stores the position, the length and the number of errors of
+the occurrence. With the edit distance, the alignment of an occurrence does not start or end with a deletion.
+
+`count_edit_dist` and `count_edit_dist_histogram` count the occurrences that `locate` reports for the edit distance, but
+they do not compute the positions. Therefore, they also work with an index that cannot locate. They do not support
+[error models](#error-models). The command-line tool can report fewer occurrences than `locate`, because it filters them
+by their positions.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -363,47 +402,37 @@ int main()
 }
 ```
 
-Instead of unit costs, an error model (header `move_rb/apm/model/model.hpp`) can be used: costs of substitutions,
-insertions, deletions and gap openings (at the first operation of a gap) per range of P and per symbol, upper bounds on
-the number of operations in a range, symbol classes and IUPAC codes. It is compiled for a pattern; the cost of an
-occurrence is reported as its error count. With the edit distance, `locate` reports the occurrences of a model in
-increasing order of their positions: if no error is possible at the last symbol of P (`apm_costs_t::exact_last`, e.g.
-with the rule `s,i,d=inf@-1:`), one occurrence for every text position at which a valid alignment ends, with the smallest
-cost of these alignments; else if no error is possible at the first symbol of P (`apm_costs_t::exact_first`), one for
-every position at which a valid alignment starts; otherwise, for every valid alignment, an occurrence with at most its
-cost that starts at most 2e + 1 positions away from it, where e is `apm_costs_t::max_errors()`.
+### Your own search schemes
 
-A model can also have a score in [0, 1] (`apm_score_t`), which multiplies one factor per substitution, by its position
-in P and its symbols, and with the edit distance one factor per insertion and per deletion (`bulge_factors`). The factor
-of an insertion (a symbol of P absent from the text) is `(position, symbol of P, '-')` with the position of this symbol,
-and the factor of a deletion (a text symbol absent from P) is `(position, '-', text symbol)` with the position of the
-symbol of P to its right. `parse_apm_score` reads the published factors of the CFD score (`cfd`, with the factors of
-insertions and deletions of Doench et al., Supplementary Table 19), those of the MIT score (`mit`), which also divides
-by the square of the number of substitutions and by a term of their mean distance, or a table of a file, whose lines
-with a dash are factors of insertions and deletions. `set_apm_min_score` sets the threshold of the score and returns the
-cost bound of the search, which restricts the product of the factors: a cost is the logarithm of a factor, scaled such
-that the threshold has the cost 65534, the largest cost an occurrence stores, or with the edit distance 682, the largest
-number of errors of its search, and rounded down. With the edit distance, every factor of an insertion or a deletion
-must have a cost of at least 1 (at most the threshold to the power of 1/682), else `set_apm_min_score` throws, so that a
-valid alignment has at most 682 of them; the cost of a deletion depends on the deleted symbol
-(`apm_costs_t::del(b, r)`). The search then reports the occurrences with an exact score of at least the threshold
-(`apm_costs_t::fits_min_score`); with insertions and deletions, the score of an occurrence is the largest score of its
-alignments. An operation that no factor applies to is not allowed.
+`parse_search_scheme` reads a scheme from a string. The first line is `p=<parts> k=<errors>`. Each of the following
+lines describes one search as `{pi} {L} {U}`. Here, `pi` is the order in which the parts are searched, and `L` and `U`
+are the bounds for the number of errors after each step.
 
-`apm_score_t::guide_offset` restricts a score to a guide in the pattern: it is the position of the first guide symbol
-in the pattern, and the positions of all factors are counted from there (starting at 0). With `guide_offset`, the
-factors do not set costs (a substitution with a factor has cost 1, an insertion or a deletion has the cost of the
-model), and a substitution or a bulge (an insertion or a deletion) without a factor of at least `min_score` is not
-allowed. The bulge factors can be used with a product score and with the MIT score, whose divisors then also count the
-bulges.
+For the edit distance, a scheme must be complete. This means that, for each distribution of at most k errors over the
+parts and the boundaries between adjacent parts, at least one search accepts this distribution.
 
-With `-crispr` and `-score cfd`, the CLI uses the bulge factors of Doench et al.; with `-score mit`, it allows no
-bulges. For 20-base guides, a bulge at the first guide position and a DNA bulge after the last guide symbol have factor
-1; they count toward the limit of the bulges. Without `-crispr`, `-score cfd` and `-score <file>` work with `-d edit` at
-the positions of the pattern, and `-score mit` needs `-d hamming`. With a score of insertions and deletions,
-`apm_costs_t::align_with_counters` computes the cheapest valid alignment with a banded dynamic program that stores
-labels of the cost, the counters and the product of the factors in its cells. It reuses the columns of the common prefix of consecutive strings, and the CIGAR is that of the
-cheapest alignment with a score of at least the threshold.
+A search accepts a distribution if, after each step, the number of errors in the parts that it has searched so far lies
+within the bounds of this step.
+
+Each error is counted in one part:
+
+- An error inside a part is counted in this part.
+- A deletion of text symbols between two adjacent parts is counted in the part that the search matches later.
+
+The built-in schemes and the tables are complete.
+
+### Error models
+
+An error model (`apm_model_t`, header `move_rb/apm/model/model.hpp`) replaces the rule that each error has cost 1. It
+can contain:
+
+- costs of substitutions, insertions, deletions and gap openings, for single symbols and for ranges of P (a gap opens at
+  its first operation)
+- upper bounds on the number of operations in a range
+- symbol classes, i.e., pattern symbols that match several text symbols
+- the rule that IUPAC codes match the bases they stand for
+
+The class `apm_costs_t` compiles a model for a pattern. The number of errors of a reported occurrence is then its cost.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -430,14 +459,74 @@ int main()
 }
 ```
 
+An alignment is valid if the model allows it and its cost is at most the given bound. With the edit distance, many valid
+alignments can lie close to each other. `locate` selects the occurrences that it reports as follows, and it reports them
+in increasing order of their positions:
+
+- If the last symbol of P cannot have an error (`apm_costs_t::exact_last`, e.g. with the rule `s,i,d=inf@-1:`), it
+  reports one occurrence for every text position at which a valid alignment ends. The occurrence has the smallest cost
+  of these alignments.
+- Otherwise, if the first symbol of P cannot have an error (`apm_costs_t::exact_first`), it reports one occurrence for
+  every text position at which a valid alignment starts.
+- Otherwise, it reports, for every valid alignment, an occurrence with at most the same cost. The start of this
+  occurrence is at most 2e + 1 positions away from the start of the alignment, where e is `apm_costs_t::max_errors()`.
+
+### Scores
+
+A model can also contain a score between 0 and 1 (`apm_score_t`), so that only occurrences with a sufficient score are
+reported. The score of an alignment is the product of one factor per substitution and, with the edit distance, one
+factor per insertion and per deletion (`bulge_factors`). An operation without a factor is not allowed.
+
+The factor of an operation depends on its position in P and on its symbols:
+
+- A substitution has the position of the substituted symbol of P.
+- An insertion (a symbol of P that is absent from the text) has the entry `(position, symbol of P, '-')` with the
+  position of this symbol.
+- A deletion (a text symbol that is absent from P) has the entry `(position, '-', text symbol)` with the position of the
+  symbol of P to its right.
+
+`parse_apm_score` reads the factors of a score:
+
+- `cfd`: the CFD score, with the factors of insertions and deletions of Doench et al., Supplementary Table 19
+- `mit`: the MIT score. It is also divided by the square of the number of substitutions and by a term that depends on
+  their mean distance.
+- a file with a table of factors. The lines with a dash are factors of insertions and deletions.
+
+`set_apm_min_score` sets the threshold of the score and returns the cost bound for the search. `locate` then reports the
+occurrences whose score is at least the threshold. If an occurrence has several alignments with insertions or deletions,
+its score is the largest score of these alignments. The CIGAR is that of the cheapest alignment with a score of at least
+the threshold.
+
+With the edit distance, every factor of an insertion or a deletion must be at most the threshold to the power of 1/682.
+Otherwise, `set_apm_min_score` throws an exception.
+
+### Scores of CRISPR guides
+
+The pattern of a CRISPR off-target search consists of a guide and a PAM, but the score applies only to the guide.
+Therefore, `apm_score_t::guide_offset` sets the position of the first guide symbol in the pattern. The positions of all
+factors are then counted from this symbol, starting at 0.
+
+With `guide_offset`, the factors do not set costs. A substitution with a factor has cost 1, and an insertion or a
+deletion has the cost of the model. An operation is not allowed if it has no factor or if its factor is below
+`min_score`.
+
+In this context, an insertion or a deletion is called a bulge. For guides of 20 bases, a bulge at the first guide
+position has factor 1, and so has a deletion after the last guide symbol. These bulges still count toward the limit of
+the bulges.
+
+The bulge factors can also be used with the MIT score, whose two divisors then also count the bulges.
+
 ## Documents
 
-With `documents` (a `document_map`: the starting positions of ranges of the text and the document of each range), an
-index that locates all occurrences (`_locate_move` or `_locate_rlzsa`) stores the documents of the text. There is no
-document array: the document of a suffix array position is the document of the text position the suffix array stores
-there. `document_query` (header `move_r/documents/documents.hpp`) lists, counts and ranks the documents containing a
-pattern from its located occurrences: the documents are passed to each query as a function `source`, called as
-`source(report)`, that calls `report(document)` for the document of every occurrence.
+A text can consist of several documents, e.g. the records of a FASTA file. The index can find the documents that contain
+a pattern. For this purpose, the construction parameter `documents` takes a `document_map`. It contains the starting
+positions of ranges of the text and the document of each range.
+
+Only an index that locates all occurrences (`_locate_move` or `_locate_rlzsa`) stores the documents.
+
+`document_query` (header `move_r/documents/documents.hpp`) lists, counts and ranks the documents that contain a pattern.
+It computes them from the located occurrences of the pattern. For this purpose, each query takes a function `source`.
+The query calls `source(report)`, and `source` has to call `report(document)` for the document of every occurrence.
 
 ```cpp
 #include <move_rb/move_rb.hpp>

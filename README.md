@@ -1,22 +1,31 @@
 # Move-r
 
-This repository contains move-r, an optimized and parallelized r-index [1, 2], and its bi-directional variant move-rb
-[7] with approximate pattern matching, together with command-line tools and tests.
+This repository contains Move-r, an index that finds the occurrences of patterns in a large, repetitive text. It
+consists of a C++ library and command-line tools.
 
-- **Move-r** (`move_r`) counts and locates the occurrences of a pattern, gives access to the BWT and the suffix
-  array and reconstructs the text. It locates with a move data structure for Phi_inv or with an RLZ of the
-  differential suffix array (RLZSA [3, 4]). It works over byte alphabets and over integer alphabets.
-- **Move-rb** (`move_rb`) extends a pattern on both sides. It counts and locates the occurrences of a pattern, finds
-  the occurrences of a pattern with at most k errors (Hamming or edit distance, with search schemes [5, 6]) and lists
-  the documents containing a pattern, locating with a move data structure for Phi_inv or with the RLZSA.
+The size of the index depends on the number of runs in the Burrows-Wheeler transform (BWT) of the text, which is small
+for repetitive texts. The BWT is a permutation of the text, and a run is a maximal block of equal symbols.
 
-The standalone RLZSA and LZEndSA indexes of [3, 4] are part of earlier releases of move-r, e.g.
-[ALENEX-2027](https://github.com/LukasNalbach/Move-r/tree/ALENEX-2027).
+- **Move-r** (`move_r`) is an optimized and parallelized version of the r-index [1, 2]. It counts and locates the
+  occurrences of a pattern, reconstructs the text and gives access to the BWT and the suffix array. It also computes
+  matching statistics and maximal exact matches (MEMs). The text can consist of bytes or of integers.
+- **Move-rb** (`move_rb`) is the bi-directional variant of Move-r [7]: it can extend a pattern on both sides. It uses
+  search schemes [5, 6] to find the occurrences with at most k errors (Hamming or edit distance). It also lists the
+  documents that contain a pattern.
+
+The indexes need the suffix array to locate occurrences. They store it in move data structures or compressed with
+relative Lempel-Ziv (RLZSA [3, 4]). The standalone RLZSA and LZEndSA indexes of [3, 4] are part of earlier releases of
+Move-r, e.g. [ALENEX-2027](https://github.com/LukasNalbach/Move-r/tree/ALENEX-2027).
 
 ## Contents
 
 - [Build](#build)
 - [Command-line tools](#command-line-tools)
+  - [Text files](#text-files), [pattern files](#pattern-files), [index files](#index-files-and-temporary-files)
+  - [move-r](#move-r-1)
+  - [move-rb](#move-rb), with its [error model](#error-model) and the
+    [CRISPR off-target search](#crispr-off-target-search)
+  - [Other tools](#other-tools)
 - [C++ usage](#c-usage)
 - [Tests](#tests)
 - [References](#references)
@@ -24,8 +33,13 @@ The standalone RLZSA and LZEndSA indexes of [3, 4] are part of earlier releases 
 
 ## Build
 
-Requirements: a C++20 compiler (GCC 13 or later, Clang 18 or later) on a 64-bit x86 CPU, CMake 3.21 or later
-and OpenMP. Tested on Ubuntu 24.04 with GCC 13.3.
+Move-r needs:
+
+- a 64-bit x86 CPU, or Apple silicon with [macOS](#macos)
+- GCC 13 or later, or Clang 18 or later, with C++20 and OpenMP
+- CMake 3.21 or later
+
+It was tested on Ubuntu 24.04 with GCC 13.3.
 
 ```shell
 git clone https://github.com/LukasNalbach/Move-r.git
@@ -36,52 +50,68 @@ cmake ..
 make
 ```
 
-`cmake` downloads the git submodules. The command-line tools are written to `build/cli/` and the tests to `build/tests/`.
-
-The submodules used by the library are [string-utils](https://github.com/LukasNalbach/string-utils) (file I/O, logging,
-sorting, bit vectors, compressed input files; it includes sdsl-lite, libsais, ips4o, ips2ra, gtl, emhash, sux,
-malloc_count, librapidarchive with zlib-ng, agc with zstd, and googletest),
-[move-data-structure](https://github.com/LukasNalbach/move-data-structure) (the move data structure),
-[rlz-ref](https://github.com/LukasNalbach/rlz-ref) (the RLZ of the differential suffix array),
-[pfp-rlbwt](https://github.com/LukasNalbach/pfp-rlbwt) (the run-length encoded BWT with prefix-free parsing),
-[sparse-map](https://github.com/Tessil/sparse-map) and [libdeflate](https://github.com/ebiggers/libdeflate) (the
-compression of the BAM output).
+`cmake` also downloads the git submodules. The command-line tools are written to `build/cli/` and the tests to
+`build/tests/`.
 
 ### CMake options
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `MOVE_R_BUILD_MOVE_R_CLI`, `MOVE_R_BUILD_MOVE_RB_CLI` | `ON` if move-r is the top-level project, else `OFF` | build `move-r` and `move-rb` |
-| `MOVE_R_BUILD_TOOLS_CLI` | `ON` if move-r is the top-level project, else `OFF` | build `gen-patterns`, `gen-repetitive-text`, `print-data-structures` |
+| `MOVE_R_BUILD_MOVE_R_CLI`, `MOVE_R_BUILD_MOVE_RB_CLI` | `ON` if Move-r is the top-level project, else `OFF` | build `move-r` and `move-rb` |
+| `MOVE_R_BUILD_TOOLS_CLI` | `ON` if Move-r is the top-level project, else `OFF` | build the [other tools](#other-tools) |
 | `MOVE_R_BUILD_TESTS` | `OFF` | build the tests |
-| `MOVE_R_USE_MALLOC_COUNT` | `ON` | measure the peak memory usage with malloc_count |
-| `MOVE_R_MARCH_NATIVE` | `ON` | compile with `-march=native` |
-| `MOVE_R_STATIC_RUNTIME` | `ON` | Linux: link libstdc++, libgcc, libatomic and the OpenMP runtime statically, macOS: libomp, if they are installed as static libraries |
-| `MOVE_R_STATIC_LIBC` | `OFF` | Linux: link the executables fully statically, also with the C library |
-| `MOVE_R_MARCH` | empty | without `MOVE_R_MARCH_NATIVE`: compile with `-march=<value>`, e.g. `x86-64-v2` or `x86-64-v3` for binaries that run on other CPUs (they check the CPU at start) |
+| `MOVE_R_FAST_TESTS` | `OFF` | compile the tests with `-O0` |
+| `MOVE_R_MARCH_NATIVE` | `ON` | compile for the CPU of this computer (`-march=native`) |
+| `MOVE_R_MARCH` | empty | the CPU to compile for, if `MOVE_R_MARCH_NATIVE` is `OFF` |
+| `MOVE_R_STATIC_RUNTIME` | `ON` | link the C++ and OpenMP runtime libraries statically (see below) |
+| `MOVE_R_STATIC_LIBC` | `OFF` | on Linux, also link the C library statically |
 | `MOVE_R_ENABLE_LTO` | `OFF` | link-time optimization |
 | `MOVE_R_USE_CCACHE` | `ON` | use ccache, if it is installed |
-| `MOVE_R_FAST_TESTS` | `OFF` | compile the tests with `-O0` |
+| `MOVE_R_USE_MALLOC_COUNT` | `ON` | measure the peak memory usage with malloc_count |
 | `MOVE_R_EXTERN_TEMPLATES` | `ON` | compile the index classes once in a library instead of in every translation unit |
+
+To build programs for other computers, switch `MOVE_R_MARCH_NATIVE` off and set `MOVE_R_MARCH`, e.g. to `x86-64-v2` or
+`x86-64-v3`. These programs check at the start whether the CPU supports this level.
+
+With `MOVE_R_STATIC_RUNTIME`, the programs contain the runtime libraries that are installed as static libraries. These
+are libstdc++, libgcc, libatomic and the OpenMP runtime on Linux, and libomp on macOS.
+
+### Submodules
+
+| Submodule | Used for |
+| --- | --- |
+| [string-utils](https://github.com/LukasNalbach/string-utils) | file input and output, logging, sorting, bit vectors and compressed input files |
+| [move-data-structure](https://github.com/LukasNalbach/move-data-structure) | the move data structure |
+| [rlz-ref](https://github.com/LukasNalbach/rlz-ref) | the RLZSA |
+| [pfp-rlbwt](https://github.com/LukasNalbach/pfp-rlbwt) | the construction of the BWT with prefix-free parsing |
+| [sparse-map](https://github.com/Tessil/sparse-map) | hash maps |
+| [libdeflate](https://github.com/ebiggers/libdeflate) | the compression of the BAM output |
+
+string-utils contains further third-party libraries, which its README lists.
 
 ### macOS
 
-Apple Clang has no OpenMP runtime; install LLVM's `libomp` and the build tools with [Homebrew](https://brew.sh) (the
-compiler comes with Xcode or the Command Line Tools, version 26 or later, `xcode-select --install`):
+Apple Clang does not include an OpenMP runtime. Install LLVM's `libomp` and the build tools with
+[Homebrew](https://brew.sh):
 
 ```shell
 brew install cmake ninja libomp
 ```
 
-Then build as above. CMake finds `libomp` in
-Homebrew or MacPorts, or in the prefix given with `-DOpenMP_ROOT=<prefix>`; see
-[string-utils](https://github.com/LukasNalbach/string-utils#macos) for the details and the differences from Linux.
-Tested on Apple silicon with Apple Clang 21 (macOS 26).
+The compiler is part of Xcode and of the Command Line Tools, which `xcode-select --install` installs. Version 26 or
+later is required.
+
+Then build as described above. CMake finds `libomp` if it was installed with Homebrew or MacPorts. For any other
+installation, pass its directory with `-DOpenMP_ROOT=<prefix>`. The README of
+[string-utils](https://github.com/LukasNalbach/string-utils#macos) describes the differences from Linux. The build was
+tested on Apple silicon with Apple Clang 21 (macOS 26).
 
 ### Windows
 
-Native MSVC (`cl.exe`) is not supported. With LLVM/Clang (`winget install LLVM.LLVM`), Visual Studio Build Tools and
-Git for Windows, from an *x64 Native Tools Command Prompt*:
+Move-r can be built with LLVM/Clang or with MinGW-w64. The compiler of Visual Studio (`cl.exe`) is not supported.
+
+**LLVM/Clang.** Install LLVM (`winget install LLVM.LLVM`), the Visual Studio Build Tools and Git for Windows. Then run
+these commands in an *x64 Native Tools Command Prompt*:
 
 ```shell
 cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang ^
@@ -89,7 +119,9 @@ cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang ^
 ninja -C build
 ```
 
-With MinGW-w64 (POSIX threads, e.g. WinLibs), CMake and Ninja:
+The programs need `libomp.dll`, which the build copies into their directory.
+
+**MinGW-w64.** Install MinGW-w64 with POSIX threads (e.g. WinLibs), CMake and Ninja. Then run:
 
 ```shell
 cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc ^
@@ -97,153 +129,294 @@ cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc ^
 ninja -C build
 ```
 
-The executables of the Clang build need `libomp.dll`,
-which is copied next to them. Blocks of at least 4 MiB are allocated in large pages if the user has the privilege
-"Lock pages in memory" (not with `MOVE_R_HUGE_PAGES=0`).
+On Windows, the programs allocate blocks of at least 4 MiB in large pages if the user has the privilege "Lock pages in
+memory". Set the environment variable `MOVE_R_HUGE_PAGES=0` to switch this off.
 
 ## Command-line tools
 
-`move-r` and `move-rb` have one mode per operation: `<tool>` lists the modes, `<tool> <mode> -h` prints the options of
-a mode. A build mode writes the index to `<input_file>.<tool>[-<support>]` (another base name can be given with
-`-o`); with `-fasta on` (or `auto`, the default, for files that start like FASTA files), the input is read as FASTA
-(one or more files): each header line is replaced by a separator symbol, which no pattern matches, and the symbols of
-the sequences are kept after upper-casing, also `N` and the other IUPAC codes. With `-alphabet <symbols>`, each run of
-symbols outside the alphabet is replaced by one separator symbol, so the positions in a sequence no longer are those
-in the file. Patterns are read in the Pizza&Chili format, as FASTA, FASTQ or one per line, or from stdin. Texts and
-patterns can be compressed with gzip or bgzip; they are decompressed in parallel while they are read, and nothing is
-unpacked to the disk. A build mode also reads an [AGC](https://github.com/refresh-bio/agc) archive, as the FASTA file with
-all samples in the order of `agc listset`, and keeps only the compressed archive in memory; `-agc-samples <names>` selects
-samples and `-agc-exclude <names>` leaves samples out (names separated by commas, in which `*` stands for any string), e.g.
-`move-rb build -agc-exclude 'GRCh38*,chm13*' genomes.agc`. The compressed files are recognized by their content. The query
-modes run on all available threads (another number can be given with `-p`); with `-m <file> <name>`, `RESULT key=value ...`
-lines are appended to a file.
-The construction writes its temporary files next to the input file, or if its path contains no directory, into the
-directory `MOVE_R_TMPDIR` (default: the temporary directory of the system).
+The tools build an index of a text, write it to a file and answer queries with this file. `move-r` and `move-rb` have
+one mode per operation, e.g. `build` or `locate`. `<tool>` lists the modes of a tool, and `<tool> <mode> -h` prints all
+options of a mode.
+
+### Text files
+
+The modes `build` and `multi-mums` read the text from a file. They recognize the following formats by the content of the
+file:
+
+- **FASTA**: Each header line is replaced by a separator symbol, which no pattern matches. The sequences are converted
+  to upper case; `N` and the other IUPAC codes are kept. Several FASTA files can be given. The option `-fasta on` or
+  `-fasta off` overrides the detection.
+- **gzip and bgzip**: The text is decompressed while it is read. The decompressed text is not written to the disk.
+- **[AGC](https://github.com/refresh-bio/agc) archives**: The archive is read like a FASTA file with all samples, in the
+  order of `agc listset`. Only the compressed archive is kept in memory.
+
+The option `-alphabet <symbols>` restricts the alphabet of FASTA files. Each run of other symbols is then also replaced
+by one separator symbol. Therefore, the positions in a sequence differ from the positions in the file.
+
+The options `-agc-samples <names>` and `-agc-exclude <names>` select samples of an AGC archive or leave samples out. The
+names are separated by commas, and `*` stands for any string:
+
+```shell
+move-rb build -agc-exclude 'GRCh38*,chm13*' genomes.agc
+```
+
+### Pattern files
+
+The patterns are read from a FASTA file, a FASTQ file, a file in the Pizza&Chili format or a file with one pattern per
+line. The file can be compressed with gzip or bgzip. If no patterns file is given, `count` and `locate` read from the
+standard input.
+
+### Index files and temporary files
+
+The mode `build` writes the index to `<input_file>.<tool>[-<support>]`, where `<support>` depends on the option `-s`.
+For example, `move-r build -s locate-rlzsa text.txt` writes the file `text.txt.move-r-rlzsa`. The option `-o` replaces
+`<input_file>` by another base name.
+
+During the construction, temporary files are written to the directory of the input file. If the path of the input file
+contains no directory, they are written to the directory in the environment variable `MOVE_R_TMPDIR`. If this variable
+is not set, the temporary directory of the system is used.
+
+### Threads and measurements
+
+The query modes use all available threads. The option `-p` sets another number of threads. With `-m <file> <name>`, a
+mode appends its measurements to a file, in lines of the form `RESULT key=value ...`. `<name>` is the name of the text
+in these lines.
 
 ### move-r
 
-- **build**: builds a move-r index with the support given by `-s` (`count`, `locate-move` or `locate-rlzsa`, each also
-  with the suffix `-lcp` for matching statistics and MEMs) and the construction mode given by `-c` (`sa`, `sa-space` or
-  `pfp`); `-context-tables <share>` limits the table of the search states of all strings of one length, with which a
-  search starts. The documents of a FASTA input are its records, or its input files with `-docs-per-file` (with a
-  support that locates all occurrences). `move-r build -s locate-rlzsa text.txt`
-- **count**, **locate**: count or locate the occurrences of patterns (locate: index with a support that locates all
-  occurrences); for a FASTA index, locate writes SAM and BED with `-sam` and `-bed`.
-  `move-r locate -o occ.txt text.txt.move-r-rlzsa patterns.txt`
-- **revert**: writes the text, with `-p` threads. `move-r revert -p 16 text.txt.move-r-locate text.out`
-- **extract-sa**, **extract-bwt**, **extract-rlbwt**: write the suffix array, the BWT or the BWT runs with the values
-  the index stores for them. `move-r extract-sa text.txt.move-r-locate text.sa`
-- **match-stats**, **mems**: compute the matching statistics and the MEMs of patterns (index with a support ending in
-  `-lcp`). `mems` also reports MUMs (`-type mums`, with `-unique-in-text` unique only in the text) or k-MEMs
-  (`-min-occ k`), and, with a support that locates all occurrences, all occurrences of each match (`-locate`), the
-  documents of each match (`-docs`) or their number (`-docs-counts`).
-  `move-r mems -min-length 20 text.txt.move-r-count-lcp reads.fa`
-- **docs**: lists (`-list`, the default), counts (`-counts`) or ranks (`-frequencies`, `-top <k>`) the documents
-  containing each pattern, computed from its located occurrences (index with a support that locates all occurrences).
-  `move-r docs -counts text.fa.move-r-locate patterns.fa`
-- **multi-mums**: writes the multi-MUMs of the documents of a FASTA input (its records, or its input files with
-  `-docs-per-file`), the strings that occur exactly once in every document and cannot be extended in either direction;
-  with `-min-docs <k>`, also those that occur exactly once in each of at least k documents and in no other. No index is
-  written. `move-r multi-mums -docs-per-file -min-length 20 a.fa b.fa c.fa`
-- **info**: prints the support, the parameters and the sizes of the data structures of an index.
-  `move-r info text.txt.move-r-locate`
+| Mode | Description |
+| --- | --- |
+| `build` | builds an index of a text |
+| `count`, `locate` | count or locate the occurrences of patterns |
+| `revert` | writes the text |
+| `extract-sa`, `extract-bwt` | write the suffix array or the BWT |
+| `extract-rlbwt` | writes the BWT runs with the values that the index stores for them |
+| `match-stats`, `mems` | compute the matching statistics or the MEMs of patterns |
+| `docs` | finds the documents that contain each pattern |
+| `multi-mums` | finds strings that occur exactly once in every document |
+| `info` | prints the type, the parameters and the sizes of an index |
+
+```shell
+move-r build -s locate-rlzsa text.txt
+move-r locate -o occ.txt text.txt.move-r-rlzsa patterns.txt
+move-r revert -p 16 text.txt.move-r-locate text.out
+move-r extract-sa text.txt.move-r-locate text.sa
+move-r mems -min-length 20 text.txt.move-r-count-lcp reads.fa
+move-r docs -counts text.fa.move-r-locate patterns.fa
+move-r multi-mums -docs-per-file -min-length 20 a.fa b.fa c.fa
+move-r info text.txt.move-r-locate
+```
+
+If the text is a FASTA file, `locate` can also write the occurrences in the SAM format (`-sam`) and in the BED format
+(`-bed`).
+
+#### Options of move-r build
+
+The option `-s` selects which queries the index supports and how it stores the suffix array:
+
+| `-s` | Queries | Suffix array |
+| --- | --- | --- |
+| `count` | count | not stored |
+| `locate-move` (default) | count, locate | in move data structures |
+| `locate-rlzsa` | count, locate | compressed with relative Lempel-Ziv |
+
+With the suffix `-lcp`, e.g. `locate-move-lcp`, the index also supports the modes `match-stats` and `mems`.
+
+The option `-c` selects the construction algorithm (`sa`, `sa-space` or `pfp`). `-context-tables <share>` limits the
+size of a lookup table with which each search starts. `move-r build -h` describes these options in detail.
+
+#### Matching statistics and MEMs
+
+The mode `match-stats` computes the matching statistics of each pattern. They contain, for each position of the pattern,
+the length of the longest substring that starts there and occurs in the text.
+
+The mode `mems` computes the maximal exact matches (MEMs) of each pattern. A MEM is a substring of the pattern that
+occurs in the text and cannot be extended in either direction. These options change what the mode reports:
+
+- `-min-length <length>`: only matches of at least this length
+- `-type mums`: maximal unique matches (MUMs), i.e., the MEMs that occur exactly once in the text and once in the
+  pattern. With `-unique-in-text`, they only have to be unique in the text.
+- `-min-occ <k>`: k-MEMs, which occur at least k times in the text and cannot be extended without occurring fewer than k
+  times
+- `-locate`: also all occurrences of each match
+- `-docs` or `-docs-counts`: also the documents that contain each match, or only their number
+
+The options `-locate`, `-docs` and `-docs-counts` need an index that supports `locate`.
+
+#### Documents
+
+An index of FASTA files can find the documents that contain a pattern. The documents are the records of the FASTA files.
+If the index is built with `-docs-per-file`, they are the files.
+
+The mode `docs` lists the documents of each pattern (`-list`, the default), counts them (`-counts`), or also counts the
+occurrences in each document (`-frequencies`). With `-top <k>`, it reports the k documents with the most occurrences.
+The mode needs an index that supports `locate`.
+
+The mode `multi-mums` finds the multi-MUMs of FASTA files. These are the strings that occur exactly once in every
+document and cannot be extended in either direction. With `-min-docs <k>`, it also reports the strings that occur
+exactly once in each of at least k documents and in no other document. The mode reads the FASTA files and writes no
+index.
 
 ### move-rb
 
-- **build**: builds a move-rb index with the support given by `-s` (`count`, `locate-move` or `locate-rlzsa`). With
-  `-context-tables`, the maximum size of the table of the search contexts of short patterns is given as a share of the
-  index size. For a FASTA input, `-docs-per-file` works as for move-r (with `locate-move` or `locate-rlzsa`).
-  `move-rb build -s locate-move genome.fa`
-- **count**, **locate**: count or locate the occurrences of patterns with at most `-k` errors (`-d hamming` or
-  `-d edit`, with a search scheme `-scheme`; locate: index with a support that locates all occurrences); with `-sam`,
-  `-bam`, `-paf` and `-bed`, locate aligns reads against a FASTA index (`-tags`, `-no-cigar` and `-no-seq` select the
-  contents of the records and `-bam-level` the compression), and with `-docs` it writes the documents of each pattern
-  (the FASTA records, or the input files with `move-rb build -docs-per-file`) instead of its occurrences. Without a
-  patterns file, the patterns are read interactively.
-  `move-rb locate -k 2 -d edit -bam reads.bam genome.fa.move-rb-locate reads.fq`
-- **revert**, **extract-sa**, **extract-bwt**, **extract-rlbwt**: as for move-r; `-rev` for the reversed text.
-  `move-rb extract-bwt -rev genome.fa.move-rb-locate genome.bwt-rev`
-- **mems**, **match-stats**, **docs**: as for move-r, with every support (mems with the options of move-r mems;
-  `-locate`, `-docs`, `-docs-counts` and docs with `locate-move` or `locate-rlzsa`).
-  `move-rb mems -min-length 25 genome.fa.move-rb-locate reads.fq`
-- **info**: prints the support, the parameters and the sizes of the data structures of an index.
+`move-rb` has the same modes as [`move-r`](#move-r-1) except `multi-mums`. The modes `mems` and `docs` also have the
+same options. The modes `count` and `locate` can also find occurrences with errors.
+
+```shell
+move-rb build -s locate-move genome.fa
+move-rb locate -k 2 -d edit -bam reads.bam genome.fa.move-rb-locate reads.fq
+move-rb extract-bwt -rev genome.fa.move-rb-locate genome.bwt-rev
+move-rb mems -min-length 25 genome.fa.move-rb-locate reads.fq
+```
+
+In `move-rb`, the matching statistics refer to the substrings that end at a position. Some modes, e.g. `extract-bwt`,
+can also write the data of the reversed text (`-rev`).
+
+#### Options of move-rb build
+
+The option `-s` takes the values `count`, `locate-move` (default) and `locate-rlzsa`, which have the same meaning as
+[for `move-r`](#options-of-move-r-build). With `-context-tables <share>`, the maximum size of a lookup table for short
+patterns is given as a share of the index size. The option `-docs-per-file` works as [for `move-r`](#documents) and
+needs an index that supports `locate`.
+
+#### Options of move-rb count and locate
+
+The option `-k` sets the maximum number of errors. With `-d hamming`, only substitutions are allowed; with `-d edit`,
+also insertions and deletions. The option `-scheme` selects the search scheme, which determines the order in which the
+parts of a pattern are searched. The mode `locate` needs an index that supports `locate`.
+
+The mode `locate` writes its output in one or more of these formats:
+
+- `-o <file>`: a text file with the positions of the occurrences
+- `-sam`, `-bam`, `-paf`, `-bed`: one record per occurrence, with the sequence of a FASTA index in which it lies
+- `-docs`: the documents that contain each pattern, instead of its occurrences
+
+The options `-tags`, `-no-cigar` and `-no-seq` select the contents of the SAM, BAM and PAF records, and `-bam-level`
+sets the compression level of the BAM file.
 
 #### Error model
 
-By default, `count` and `locate` report the occurrences whose alignment has at most `k` errors, where each
-substitution, insertion and deletion has cost 1. The following options state a different error model; all occurrences
-of the query are reported. In a rule, `<ops>` is a comma-separated list of `s` (substitution), `i` (insertion: a pattern
-symbol absent from the text), `d` (deletion: a text symbol absent from the pattern), `oi` (opening a gap of insertions),
-`od` (opening a gap of deletions) and `o` (both openings; a gap opens at its first operation), for example `s,i,d`, and
-`<range>` is `<a>:<b>`, `<a>:`, `:<b>` or `<i>`, positions of the pattern, where negative values count from the end
-(`-3:` are the last three positions).
+By default, each substitution, insertion and deletion has cost 1. `count` and `locate` report the occurrences that have
+an alignment with a total cost of at most `k`. The options in this section change the costs or restrict the errors.
 
-| Option | Default | Description |
-|---|---|---|
-| `-d <distance>` | `hamming` | `hamming` or `edit` |
-| `-cost <ops>=<cost>[@<range>][/<from>,<to>]` | 1 per error, opening a gap 0 | the cost of these operations in the range, optionally only for a pattern symbol in `<from>` (`s`, `i`, `oi`) and a text symbol in `<to>` (`s`, `d`, `od`); `inf` forbids them, and a later rule overrides an earlier one |
-| `-max-ops <ops>=<n>[@<range>][/<from>,<to>]` | none | at most `n` of these operations in the range, with the symbols as for `-cost` |
-| `-exact <range>` | none | no errors in the range |
-| `-match <from>,<to>[@<range>]` | none | a pattern symbol in `<from>` also matches the text symbols in `<to>`, but not vice versa |
-| `-score <score>` | none | `cfd`, `mit` or a file with one line `<position> <pattern symbol> <text symbol> <factor>` per substitution, `<position> <pattern symbol> - <factor>` per insertion and `<position> - <text symbol> <factor>` per deletion before the pattern symbol at `<position>` (positions start at 0): a score in [0, 1] that multiplies one factor per substitution and, with `-d edit`, one per insertion and per deletion; an operation that no factor applies to is not allowed. `cfd` has the factors of insertions and deletions of [Doench et al., Supplementary Table 19](https://doi.org/10.1038/nbt.3437); `mit` has factors only of substitutions and needs `-d hamming`. |
-| `-min-score <score>` | none | with `-score`, report the occurrences whose score is at least this; with insertions and deletions, the score of an occurrence is the largest score of its alignments. `-sam`, `-bam` and `-paf` write the score of the reported alignment in the tag `sc`, and `-bed` writes 1000 times this score. Outside `-crispr`, this also sets the search cost bound, and with `-d edit`, a factor of an insertion or a deletion must be at most this threshold to the power of 1/682. |
-| `-iupac` | off | an IUPAC code in a pattern matches each of its bases and each IUPAC code of the text that stands only for such bases (`R` matches `A`, `G` and `R`, `N` matches every base and every code); otherwise, an IUPAC code matches only itself |
-| `-qual` | off | for FASTQ patterns, the cost of substituting a pattern symbol is its Phred quality |
-| `-rules <file>` | none | one line `<name> <rules>` per pattern, with further rules for this pattern |
-| `-tau <cost>` | `auto` | substitutions of lower cost are not counted as errors by the search scheme |
-| `-no-revcompl` | off | with `-sam`, `-bam`, `-paf`, `-bed` or `-strings`, do not also search the reverse complement of each pattern |
+In the options, `<ops>` is a comma-separated list of operations of an alignment, e.g. `s,i,d`:
 
-For CRISPR off-target search, `-crispr <s>,<b>` is a short form of these options: the patterns are guides without the PAM, and
-an occurrence has at most `<s>` mismatches, `<b>` inserted and `<b>` deleted symbols. With bulges, one occurrence is
-reported for every occurrence of the PAM next to which the guide has a valid alignment, with the fewest errors.
+| Operation | Meaning |
+| --- | --- |
+| `s` | substitution |
+| `i` | insertion: a pattern symbol that is absent from the text |
+| `d` | deletion: a text symbol that is absent from the pattern |
+| `oi`, `od` | the opening of a gap of insertions or of a gap of deletions |
+| `o` | the opening of either kind of gap |
 
-| Option | Default | Description |
-|---|---|---|
-| `-crispr <s>[,<b>]` | none, `<b>` = 0 | adds the PAM to each pattern and sets `-iupac`, `-exact` for the positions of the PAM and `-d edit -k <s + b> -max-ops s=<s> -max-ops i=<b> -max-ops d=<b>` (without bulges `-k <s>`); `count` supports it without bulges |
-| `-pam <pam>` | `NGG` | the PAM, in IUPAC codes |
-| `-pam-first` | off | the PAM precedes the guide instead of following it |
+A gap opens at its first operation. By default, the opening has cost 0.
 
-For 20-base guides, `-crispr` can be combined with `-score cfd` or `-score mit` and `-min-score`; then only the
-occurrences whose score is at least the threshold are reported, and `-score mit` needs `<b>` = 0. At most `<s>`
-mismatches and `<b>` bulges of each kind are allowed, and no mismatch or bulge whose factor is below the threshold; the
-PAM is matched exactly and has no factor. With `-score cfd`, the factors of the bulges are those of
-[Doench et al., Supplementary Table 19](https://doi.org/10.1038/nbt.3437) for the guide positions 2 to 20: an RNA
-bulge (a guide base absent from the text) has the factor of the position of this base, and a DNA bulge (a text base
-absent from the guide) the factor of the guide position to its right. A bulge at the first guide position and a DNA
-bulge after the last guide base have factor 1 and count toward `<b>`, and a gap of several bases has the product of the
-factors of its bases.
+A `<range>` is a range of positions in the pattern. It has the form `<a>:<b>`, `<a>:`, `:<b>` or `<i>` (a single
+position). The position `<b>` is not included. Negative values count from the end of the pattern, so `-3:` stands for
+the last three positions.
 
-Examples:
+| Option | Description |
+| --- | --- |
+| `-d <distance>` | `hamming` (default) or `edit` |
+| `-cost <ops>=<cost>[@<range>][/<from>,<to>]` | sets the cost of the operations; `inf` forbids them |
+| `-max-ops <ops>=<n>[@<range>][/<from>,<to>]` | allows at most `n` of the operations |
+| `-exact <range>` | allows no errors in the range |
+| `-match <from>,<to>[@<range>]` | a pattern symbol in `<from>` also matches the text symbols in `<to>`, but not vice versa |
+| `-iupac` | IUPAC codes in the pattern match the bases they stand for |
+| `-qual` | for FASTQ patterns, the cost of a substitution is the Phred quality of the pattern symbol |
+| `-rules <file>` | reads further rules for single patterns, in lines of the form `<name> <rules>` |
+| `-tau <cost>` | the search scheme does not count substitutions of lower cost as errors (default: `auto`) |
+| `-no-revcompl` | does not search the reverse complement of each pattern |
 
-- CRISPR off-target sites of guides followed by `NGG`, with at most 3 mismatches, one inserted and one deleted symbol:
-  `move-rb locate -crispr 3,1 -bed sites.bed genome.fa.move-rb-locate guides.fa`
-- the same with a CFD score of at least 0.2:
-  `move-rb locate -crispr 3,1 -score cfd -min-score 0.2 -bed sites.bed genome.fa.move-rb-locate guides.fa`
-- the same for guides preceded by `TTTV`: `move-rb locate -crispr 3,1 -pam TTTV -pam-first -bed sites.bed genome.fa.move-rb-locate guides.fa`
-- at most 2 mismatches in the 12 positions before the suffix and at most 4 in total:
-  `move-rb locate -iupac -exact -3: -k 4 -max-ops s=2@-15:-3 -bed sites.bed genome.fa.move-rb-locate guides.fa`
-- one gap of at most two symbols and at most 2 mismatches:
-  `move-rb locate -d edit -k 4 -max-ops s=2 -max-ops o=1 -max-ops i,d=2 -paf out.paf genome.fa.move-rb-locate reads.fa`
-- bisulfite-converted reads, in which a `T` of the read also matches a `C` of the genome:
-  `move-rb locate -match T,C -d edit -k 3 -sam out.sam genome.fa.move-rb-locate reads.fq`
-- substitution costs per position and symbol pair (a score as a sum of costs):
-  `move-rb locate -d hamming -k 70 -cost s=12@0/A,G -cost s=25@5/C,T -bed sites.bed genome.fa.move-rb-locate guides.fa`
-- off-target sites whose CFD score is at least 0.2, and whose MIT score is at least 0.05:
-  `move-rb locate -iupac -score cfd -min-score 0.2 -bed sites.bed genome.fa.move-rb-locate guides.fa`
-  `move-rb locate -iupac -score mit -min-score 0.05 -bed sites.bed genome.fa.move-rb-locate guides.fa`
+- In `-cost` and `-max-ops`, `<from>` restricts the rule to these pattern symbols and `<to>` to these text symbols. If
+  several `-cost` rules apply to an operation, the last one is used.
+- With `-iupac`, a code in the pattern also matches each IUPAC code of the text that stands only for bases the first
+  code stands for. For example, `R` matches `A`, `G` and `R`, and `N` matches every base and every code. Without
+  `-iupac`, an IUPAC code matches only itself.
+- `-no-revcompl` applies to `-sam`, `-bam`, `-paf`, `-bed` and `-strings`. With these output options, `locate` otherwise
+  searches both strands.
+
+#### Scores
+
+A score is a number between 0 and 1 that multiplies one factor for each substitution, insertion and deletion of an
+alignment. `-min-score <score>` reports only the occurrences whose score is at least the given value. The option
+`-score` selects the factors:
+
+- `cfd`: the CFD score, with the factors of insertions and deletions of
+  [Doench et al., Supplementary Table 19](https://doi.org/10.1038/nbt.3437)
+- `mit`: the MIT score, which has only factors of substitutions and needs `-d hamming`
+- `<file>`: a file with one factor per line, in the format that `move-rb locate -h` describes
+
+An operation without a factor is not allowed. If an occurrence has several alignments with insertions or deletions, its
+score is the largest score of these alignments. `-sam`, `-bam` and `-paf` write the score of the reported alignment in
+the tag `sc`, and `-bed` writes 1000 times this score.
+
+#### CRISPR off-target search
+
+The option `-crispr <s>[,<b>]` is a short form of the options above. The patterns are guides without the PAM, which is a
+short sequence next to every site.
+
+An occurrence has at most `<s>` mismatches, at most `<b>` inserted symbols and at most `<b>` deleted symbols, and at
+most `<s>` + `<b>` errors in total. If `<b>` is not given, it is 0. The inserted and deleted symbols are called bulges.
+
+- `-pam <pam>` sets the PAM in IUPAC codes (default: `NGG`). The PAM must occur without errors.
+- `-pam-first` states that the PAM precedes the guide. Otherwise, it follows the guide.
+
+With bulges, `locate` reports one occurrence for every occurrence of the PAM next to which the guide has a valid
+alignment. This is an occurrence with the fewest errors. `count` supports `-crispr` only without bulges.
+
+For guides of 20 bases, `-crispr` can be combined with `-min-score` and either `-score cfd` or, without bulges,
+`-score mit`. A mismatch or bulge whose factor is below the threshold is then not allowed. The PAM has no factor.
+`move-rb locate -h` describes which factors apply to bulges.
+
+#### Examples for the error model
+
+```shell
+# CRISPR off-target sites of guides followed by NGG, with at most 3 mismatches,
+# one inserted and one deleted symbol
+move-rb locate -crispr 3,1 -bed sites.bed genome.fa.move-rb-locate guides.fa
+
+# the same with a CFD score of at least 0.2
+move-rb locate -crispr 3,1 -score cfd -min-score 0.2 -bed sites.bed genome.fa.move-rb-locate guides.fa
+
+# the same as the first example for guides preceded by TTTV
+move-rb locate -crispr 3,1 -pam TTTV -pam-first -bed sites.bed genome.fa.move-rb-locate guides.fa
+
+# no errors in the last 3 positions, at most 2 mismatches in the 12 positions
+# before them and at most 4 mismatches in total
+move-rb locate -iupac -exact -3: -k 4 -max-ops s=2@-15:-3 -bed sites.bed genome.fa.move-rb-locate guides.fa
+
+# one gap of at most two symbols and at most 2 mismatches
+move-rb locate -d edit -k 4 -max-ops s=2 -max-ops o=1 -max-ops i,d=2 -paf out.paf genome.fa.move-rb-locate reads.fa
+
+# bisulfite-converted reads, in which a T of the read also matches a C of the genome
+move-rb locate -match T,C -d edit -k 3 -sam out.sam genome.fa.move-rb-locate reads.fq
+
+# substitution costs per position and symbol pair (a score as a sum of costs)
+move-rb locate -d hamming -k 70 -cost s=30 -cost s=12@0/A,G -cost s=25@5/C,T -bed sites.bed genome.fa.move-rb-locate guides.fa
+
+# off-target sites with a CFD score of at least 0.2
+move-rb locate -iupac -score cfd -min-score 0.2 -bed sites.bed genome.fa.move-rb-locate guides.fa
+
+# off-target sites with an MIT score of at least 0.05
+move-rb locate -iupac -score mit -min-score 0.05 -bed sites.bed genome.fa.move-rb-locate guides.fa
+```
 
 ### Other tools
 
-- **gen-patterns**: extracts random substrings of a file as a Pizza&Chili patterns file.
-  `gen-patterns text.txt 16 10000 patterns.txt`
-- **gen-repetitive-text**: generates a repetitive text.
-  `gen-repetitive-text -kind versioned -n 1000000 -sigma 4 text.txt`
-- **print-data-structures**: builds a data structure of a small input and prints it.
-  `print-data-structures move-r -t abracadabra`
+- `gen-patterns` extracts random substrings of a file and writes them to a patterns file in the Pizza&Chili format.
+- `gen-repetitive-text` generates a repetitive text.
+- `print-data-structures` builds a data structure for a small input and prints it.
+
+```shell
+gen-patterns text.txt 16 10000 patterns.txt
+gen-repetitive-text -kind versioned -n 1000000 -sigma 4 text.txt
+print-data-structures move-r -t abracadabra
+```
 
 ## C++ usage
 
-Add move-r to a CMake project and link the targets of the components it uses (only their compiled parts are built):
+Add Move-r to a CMake project and link the targets of the components that the program uses:
 
 ```cmake
 add_subdirectory(Move-r/ EXCLUDE_FROM_ALL)
@@ -256,12 +429,14 @@ target_link_libraries(<target> PRIVATE move_r)
 | `move_rb` | `move_rb` and its construction |
 | `move_rb_apm` | the approximate pattern matching of `move_rb` |
 
-The use of each data structure, with complete example programs for all of its functions, is described in:
+Only the compiled parts of the linked components are built.
 
-- [docs/move-r.md](docs/move-r.md): `move_r`, construction, storing, count, locate, incremental search, BWT and suffix
-  array access, revert;
-- [docs/move-rb.md](docs/move-rb.md): `move_rb`, search contexts (extension, locate), enumerating extensions, BWT and
-  suffix array access, approximate pattern matching, documents.
+These documents describe the classes and contain example programs for all of their functions:
+
+- [docs/move-r.md](docs/move-r.md): `move_r`, with construction, counting and locating, access to the BWT and the suffix
+  array, matching statistics, MEMs and documents
+- [docs/move-rb.md](docs/move-rb.md): `move_rb`, with extension of patterns, approximate pattern matching, MEMs, MUMs,
+  matching statistics and documents
 
 ## Tests
 
@@ -274,9 +449,12 @@ make
 ctest
 ```
 
-The tests (`build/tests/test-*`) check random inputs: at most `MOVE_R_TEST_SECONDS` seconds (default 10) or
-`MOVE_R_TEST_ITERATIONS` inputs (default 1000) per function. A failed test prints its seed; with
-`MOVE_R_TEST_SEED=<seed>`, its inputs are repeated.
+The tests (`build/tests/test-*`) check the functions with random inputs. These environment variables control them:
+
+- `MOVE_R_TEST_SECONDS`: the maximum time per function in seconds (default: 10)
+- `MOVE_R_TEST_ITERATIONS`: the maximum number of inputs per function (default: 1000)
+- `MOVE_R_TEST_SEED`: the seed of the inputs. A failed test prints its seed; run the test with this seed to repeat its
+  inputs.
 
 ## References
 

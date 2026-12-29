@@ -1,13 +1,14 @@
 # Move-r in C++
 
-`move_r<support>` (header `move_r/move_r.hpp`) is the uni-directional index of a text T: it counts and locates the
-occurrences of a pattern, gives access to the BWT and, depending on the support, to the suffix array, and reconstructs
-T. Link your target with `move_r` (see the [main README](../README.md#c-usage)).
+`move_r<support>` (header `move_r/move_r.hpp`) is an index of a text T. It counts and locates the occurrences of a
+pattern, gives access to the BWT and the suffix array of T, and reconstructs T. It can also compute matching statistics
+and MEMs and find the documents that contain a pattern.
 
-Every block below is a complete program. A comment `// -> x` at the end of a line or on the line above a statement
-shows the line the statement prints, `// ~> x` an output that depends on the build (e.g. a size). The bi-directional
-index is described in [move-rb.md](move-rb.md) and the move data structure in the
-[README of move-data-structure](https://github.com/LukasNalbach/move-data-structure#usage-in-c).
+The [main README](../README.md#c-usage) describes how to link a program with the library. The bi-directional index is
+described in [move-rb.md](move-rb.md).
+
+Every code block in this document is a complete program. A comment `// -> x` at the end of a line or above a statement
+shows the line that the statement prints. A comment `// ~> x` shows an output that depends on the build, e.g. a size.
 
 ## Contents
 
@@ -21,35 +22,45 @@ index is described in [move-rb.md](move-rb.md) and the move data structure in th
 
 ## Construction
 
-Besides M_LF (the move data structure for LF), the index stores the following, depending on the template parameter
-`support`:
+The template parameter `support` selects which queries the index supports. The size of the index depends on the number r
+of runs in the BWT:
 
 | support | queries | size |
 | --- | --- | --- |
 | `_count` | count | O(r) words |
 | `_locate_one` | count, one occurrence per pattern | O(r) words |
-| `_locate_move` (default) | count, locate (with M_Phi_inv) | O(r) words |
-| `_locate_rlzsa` | count, locate, SA[i] (with an RLZ of the differential suffix array) | O(r) words + the RLZ |
+| `_locate_move` (default) | count, locate | O(r) words |
+| `_locate_rlzsa` | count, locate, SA[i] | O(r) words + the RLZ |
 
-Each support has a variant with the suffix `_lcp` (`_count_lcp`, `_locate_one_lcp`, `_locate_move_lcp`,
-`_locate_rlzsa_lcp`), which also stores the minima of the LCP array for matching statistics and MEMs; the locate
-variants also locate the matches.
+The supports differ in how they store the suffix array SA:
 
-The construction parameters (`move_r_params`) that matter most:
+- `_locate_move` stores the function that maps each suffix array value to the next one. The move data structure of this
+  function is called M_Phi_inv.
+- `_locate_rlzsa` stores a relative Lempel-Ziv (RLZ) encoding of the differential suffix array.
 
-- `mode`: `_suffix_array` (default; the suffix array is built in memory, inputs of at most 2^38 - 1 symbols),
-  `_suffix_array_space` (the same, and some data structures are stored on disk while they are not needed) or `_pfp`
-  (the run-length encoded BWT is built with prefix-free parsing; less memory for repetitive inputs, up to 2^48 - 2
-  symbols);
-- `num_threads`: the maximum number of threads (default: all);
-- `a`: the balancing parameter (default 8); with a smaller `a`, M_LF is larger and the queries are faster;
+Every index also contains M_LF, the move data structure for the backward search. The
+[README of move-data-structure](https://github.com/LukasNalbach/move-data-structure#c-usage) describes move data
+structures.
+
+Each support has a variant with the suffix `_lcp`, e.g. `_count_lcp` or `_locate_move_lcp`. These variants also store
+minima of the LCP array, which are needed for [matching statistics and MEMs](#matching-statistics-and-mems).
+
+The construction parameters (`move_r_params`) that matter most are:
+
+- `mode`: the construction algorithm.
+  - `_suffix_array` (default) builds the suffix array in memory. The input can have at most 2^38 - 1 symbols.
+  - `_suffix_array_space` does the same, but stores some data structures on disk while they are not needed.
+  - `_pfp` builds the run-length encoded BWT with prefix-free parsing. It needs less memory for repetitive inputs, which
+    can have up to 2^48 - 2 symbols.
+- `num_threads`: the maximum number of threads (default: all).
+- `a`: the balancing parameter (default: 8). With a smaller `a`, M_LF is larger and the queries are faster.
 - `context_table_share`: the maximum size of the context table as a fraction of the index size (default 0.05; 0: no
-  table). The table stores the state of the backward search of every string of one length L that occurs in the text,
-  for the largest L that fits; `count`, `locate`, `query().match` and the suffix array intervals of MEMs look up the
-  last L symbols of a pattern in it instead of taking L backward search steps from the whole suffix array;
-- `reorder_alphabet`: `true` (default): the symbols are mapped by decreasing frequency; `false`: their order is kept
-  (then the suffix array is the one of the lexicographic order);
-- `input_file`: the file from which the index is built instead of the container passed to the constructor;
+  table). This table stores the search result of each string of a fixed length that occurs in the text. A search starts
+  with a lookup of the last symbols of the pattern in this table.
+- `reorder_alphabet`: if `true` (default), the symbols are mapped by decreasing frequency. If `false`, their order is
+  kept, and the suffix array has the lexicographic order.
+- `input_file`: the file from which the index is built. The container that is passed to the constructor is then not used
+  as the text.
 - `log`: whether the phases of the construction are printed.
 
 ```cpp
@@ -91,9 +102,6 @@ int main()
 }
 ```
 
-The starting positions of the input intervals of M_LF are encoded with `ELIAS_FANO` for the supports without LCP
-minima and with `CACHE_LINES` for those with LCP minima (see `move_r::mlf_enc`).
-
 ## Storing and loading
 
 ```cpp
@@ -128,8 +136,8 @@ int main()
 
 ## Counting and locating
 
-`count` and `locate` take the pattern as a string, a `const char*` or any contiguous container of symbols of the
-width of the input symbols. The occurrences are reported in the order of the suffix array.
+`count` and `locate` take the pattern as a string, as a `const char*` or as any contiguous container. The symbols of the
+container must have the same width as the input symbols. The occurrences are reported in the order of the suffix array.
 
 ```cpp
 #include <move_r/move_r.hpp>
@@ -166,7 +174,7 @@ int main()
 
 ## Incremental search
 
-`query()` returns a search context that is extended to the left symbol by symbol (backward search).
+`query()` returns a search context for a pattern that is extended to the left symbol by symbol (backward search).
 
 ```cpp
 #include <move_r/move_r.hpp>
@@ -205,17 +213,27 @@ int main()
 
 ## Access to the BWT and the suffix array, reverting
 
-The range methods take `retrieve_params`: the range `[l, r]` (all positions if `l > r`, the default) and the number of
-threads. With more than one thread, the values are reported in no fixed order. `SA(i)` needs `_locate_rlzsa` or
-`_locate_rlzsa_lcp`; it decodes the suffix array from the start of the BWT run containing i. The range methods for the
-suffix array need a support that locates all occurrences. The BWT is returned with the terminator as 0
-(`BWT(i)` returns it as `TERMINATOR_SYMBOL`). With `reorder_alphabet = false`, the suffixes are sorted
-lexicographically. The index stores up to `move_r_params::revert_start_samples` (default 4096) BWT run starts with
-their suffix array values; `revert` splits the text at these positions and reverts the pieces with up to the given
-number of threads (default: all), each of which reverts `default_revert_strands` pieces alternately (2 with M_LF in
-`ELIAS_FANO`, else 1); `revert(report)` reports the symbols from right to left with one thread.
-`BWT_range`, `SA_range` and `revert` return a `no_init_vector` (a `std::vector` that is resized without initializing
-its elements, header `misc/memory.hpp` of string-utils); `BWT_range<out_t>` and `revert<out_t>` take another
+These functions return the BWT, the suffix array and the text:
+
+- `BWT(i)` returns one symbol of the BWT, and `BWT_range` returns a range of the BWT.
+- `SA(i)` returns one value of the suffix array. It needs `_locate_rlzsa` or `_locate_rlzsa_lcp`.
+- `SA_range` returns a range of the suffix array. It needs a support that locates all occurrences.
+- `revert` returns the text.
+
+`SA(i)` decodes the suffix array from the start of the BWT run that contains i.
+
+`BWT_range` and `SA_range` take `retrieve_params`, which contain the range `[l, r]` (default: all positions) and the
+number of threads. The functions can also write to a file or report each value to a function. With more than one thread,
+they report the values in no fixed order.
+
+`revert` uses up to the given number of threads (default: all). `revert(report)` reports the symbols from right to left
+with one thread.
+
+The BWT contains a terminator. `BWT_range` returns it as 0, and `BWT(i)` returns it as `TERMINATOR_SYMBOL`. The suffixes
+are sorted lexicographically if the index was built with `reorder_alphabet = false`.
+
+`BWT_range`, `SA_range` and `revert` return a `no_init_vector` (header `misc/memory.hpp` of string-utils). This is a
+`std::vector` that is resized without initializing its elements. `BWT_range<out_t>` and `revert<out_t>` return another
 container type.
 
 ```cpp
@@ -270,25 +288,19 @@ int main()
 
 ## Matching statistics and MEMs
 
-With a support with LCP minima, `move_r_matching_statistics` (header
-`move_r/mems/matching_statistics.hpp`) computes the matching statistics of a pattern P: `ms[i]` is the length of
-the longest prefix of P[i..] that occurs in T. A MEM (maximal exact match) starts at i if `ms[i] >= min_length` and
-`i = 0` or `ms[i - 1] <= ms[i]`. With a locate support, it also returns one occurrence of each match. With
-`_locate_move_lcp` or `_locate_rlzsa_lcp`, the index also locates all occurrences of a pattern or a match, with the
-suffix array samples at the run boundaries stored per input interval of M_LF.
+The matching statistics of a pattern P contain a value `ms[i]` for each position i of P. This value is the length of the
+longest prefix of P[i..] that occurs in T. They are computed by `move_r_matching_statistics` (header
+`move_r/mems/matching_statistics.hpp`), which needs a support with the suffix `_lcp`.
 
-Given the matching statistics of P, `mem_intervals(P, ms.data(), min_length, min_occ, matches)` fills a vector of
-`mem_interval_t` in increasing order of the positions in P. Each entry gives the position, the length in symbols
-and the inclusive suffix array interval `[b, e]` of a match. A match occurs at least `min_occ` times in the text
-and neither extension by one symbol of P occurs that often. The minimum length applies to the maximal matches.
-The search performs at most one backward search per end position in P, with up to O(|P|²) backward search steps
-in total.
+A MEM (maximal exact match) is a substring of P that occurs in T and cannot be extended in either direction. The MEMs
+can be read off the matching statistics: a MEM starts at i if `ms[i] >= min_length` and either `i = 0` or
+`ms[i - 1] <= ms[i]`.
 
-For DNA, only the parts of P that can contain a MEM have to be searched. `kmer_filter` (header
-`move_r/mems/kmer_filter.hpp`) is a Bloom filter over the k-mers of FASTA files, and a `kmer_filter::fragmenter`
-breaks P into the fragments whose k-mers are all in the filter. `report_mems(fragmenter, P, min_length, report)` and
-`locate_mems(fragmenter, P, min_length, report)` search only these fragments. With the filter of the text, they
-report the same MEMs as without it, if `min_length >= k` and the text consists of A, C, G and T.
+Which occurrences are located depends on the support:
+
+- `_count_lcp`: none.
+- `_locate_one_lcp`: one occurrence of each match.
+- `_locate_move_lcp` and `_locate_rlzsa_lcp`: one occurrence of each match, or all occurrences of a pattern or a match.
 
 ```cpp
 #include <move_r/move_r.hpp>
@@ -329,17 +341,48 @@ int main()
 }
 ```
 
+### Suffix array intervals of MEMs
+
+`mem_intervals(P, ms.data(), min_length, min_occ, matches)` computes the suffix array interval of each match from the
+matching statistics of P. It fills a vector of `mem_interval_t` in increasing order of the positions in P. Each entry
+contains the position, the length and the suffix array interval `[b, e]` of a match, where both ends are included.
+
+The function finds the matches that occur at least `min_occ` times in T and that cannot be extended by a symbol of P
+without occurring less often than that. The minimum length applies to these matches. The search takes up to O(|P|²)
+backward search steps.
+
+### Filtering patterns over DNA
+
+For DNA, parts of P that cannot contain a MEM can be skipped:
+
+- `kmer_filter` (header `move_r/mems/kmer_filter.hpp`) is a Bloom filter over the k-mers of FASTA files. A k-mer is a
+  string of length k.
+- A `kmer_filter::fragmenter` splits P into the fragments whose k-mers are all in the filter.
+- `report_mems(fragmenter, P, min_length, report)` and `locate_mems(fragmenter, P, min_length, report)` search only
+  these fragments.
+
+With the filter of the text, they report the same MEMs as without a filter if `min_length >= k` and the text consists of
+A, C, G and T.
+
 ## Documents
 
-With `move_r_params::documents` (a `document_map`, e.g. one document per FASTA record or per input file), the index
-stores the documents of the text (`documents()`, see `data_structures/documents/document_structures.hpp`). There is no
-document array: the document of a suffix array position is the document of the text position the suffix array stores
-there, so the documents of a pattern are those of its located occurrences (`document_query::list_from`, see
-`move_r/documents/documents.hpp`). With a support with LCP minima, the construction also writes the multi-MUMs with
-`multi_mums_file`, the strings that occur exactly once in every document and cannot be extended in either direction,
-one line `<length>\t<position in document 1>,<position in document 2>,...` each (the minimum length is
-`multi_mums_min_length`). With `multi_mums_min_docs = k`, it also writes those that occur exactly once in each of at
-least k documents and in no other, with an empty position for each document in which they do not occur. The
-multi-MUMs are found from the suffix array, the LCP array and the BWT in suffix array order, which are computed with
-M_Phi_inv (with its PLCP values) and M_LF. The supports that do not locate all occurrences (`_count`, `_count_lcp`, `_locate_one`,
-`_locate_one_lcp`) store documents only with the multi-MUMs.
+A text can consist of several documents, e.g. the records of a FASTA file or several input files. If the construction
+parameter `documents` (a `document_map`) is set, the index stores the documents of the text. `documents()` returns them
+(see `data_structures/documents/document_structures.hpp`).
+
+`document_query` (header `move_r/documents/documents.hpp`) finds the documents that contain a pattern. It computes them
+from the located occurrences (`document_query::list_from`). [move-rb.md](move-rb.md#documents) contains an example.
+
+The construction can also write the multi-MUMs of the documents to a file (`multi_mums_file`). A multi-MUM is a string
+that occurs exactly once in every document and cannot be extended in either direction. This needs a support with the
+suffix `_lcp` and has these parameters:
+
+- `multi_mums_min_length`: the minimum length of a multi-MUM.
+- `multi_mums_min_docs = k`: the file also contains the strings that occur exactly once in each of at least k documents
+  and in no other document.
+
+Each line of the file has the form `<length>\t<position in document 1>,<position in document 2>,...`. The position is
+empty for a document in which the string does not occur.
+
+The supports that do not locate all occurrences (`_count`, `_count_lcp`, `_locate_one` and `_locate_one_lcp`) store the
+documents only together with the multi-MUMs.
