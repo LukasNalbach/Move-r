@@ -1,0 +1,19 @@
+# restarts the runs of the other workflows on master for which GitHub had no free runner
+name: retry
+
+on:
+  workflow_run:
+    workflows: [check, release]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.conclusion == 'cancelled' &&
+      github.event.workflow_run.run_attempt < 10
+    uses: LukasNalbach/string-utils/.github/workflows/retry-run.yml@main
