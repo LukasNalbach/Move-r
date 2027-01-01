@@ -41,6 +41,7 @@
 #include <ranges>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -48,30 +49,19 @@
 #include <misc/utils.hpp>
 #include <move_rb/apm/query.hpp>
 #include <move_rb/apm/cigar.hpp>
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/plan.hpp>
 
 /**
  * @brief returns the direction in which each step of a search matches its part: RIGHT if its part lies right of the
  *        part of the previous step, else LEFT; the first step has the direction of the second one (RIGHT if p = 1)
  * @param S the search
- * @param dirs set to [0..p-1] the direction of step i
- */
-inline void apm_step_directions(const search_t& S, std::vector<direction_t>& dirs)
-{
-    dirs.resize(S.size());
-    dirs[0] = S.size() == 1 || S[1].part > S[0].part ? RIGHT : LEFT;
-    for (uint64_t i = 1; i < S.size(); i++) dirs[i] = S[i].part > S[i - 1].part ? RIGHT : LEFT;
-}
-
-/**
- * @brief returns the direction in which each step of a search matches its part (see above)
- * @param S the search
  * @return [0..p-1] the direction of step i
  */
 inline std::vector<direction_t> apm_step_directions(const search_t& S)
 {
-    std::vector<direction_t> dirs;
-    apm_step_directions(S, dirs);
+    std::vector<direction_t> dirs(S.size());
+    dirs[0] = S.size() == 1 || S[1].part > S[0].part ? RIGHT : LEFT;
+    for (uint64_t i = 1; i < S.size(); i++) dirs[i] = S[i].part > S[i - 1].part ? RIGHT : LEFT;
     return dirs;
 }
 
@@ -97,10 +87,10 @@ public:
     }
 
     // inserts a context with a key that no context of the set has
-    void insert(const key_t& key, const ctx_t& ctx)
+    void insert(const key_t& key, ctx_t ctx)
     {
-        _index_of.emplace(key, uint32_t(_contexts.size()));
-        _contexts.emplace_back(ctx);
+        _index_of.emplace(key, _contexts.size());
+        _contexts.emplace_back(std::move(ctx));
     }
 
     // returns the number of contexts
@@ -111,6 +101,12 @@ public:
     {
         _contexts.clear();
         _index_of.clear();
+    }
+
+    void swap(apm_context_set& other)
+    {
+        _contexts.swap(other._contexts);
+        _index_of.swap(other._index_of);
     }
 
     // returns the contexts in the order of their insertion
@@ -176,18 +172,25 @@ protected:
 
     apm_search_base(const idx_t& index, apm_params_t params) : _index(index), _params(params) {}
 
+    // returns whether a symbol is the separator of the sequences of the index (see is_sequence_separator)
+    bool is_separator(uint64_t sym) const { return is_sequence_separator(_index, sym); }
+
     /**
-     * @brief returns whether a symbol is the separator of the sequences of the index (always false for an index
-     *        without sequences); the searches never extend a context with it
-     * @param sym a symbol
+     * @brief extends a search context in a direction with a symbol that a position of the pattern matches; no symbol
+     *        matches the separator of the sequences of the index (see is_sequence_separator)
+     * @tparam ctx_t type of the search context
+     * @tparam sym_t type of the symbol
+     * @param ctx a search context
+     * @param sym the symbol
+     * @param dir the direction
+     * @return (the extended search context, whether its string occurs in the text and sym is not the separator); if
+     *         not, the returned context is invalid
      */
-    bool is_separator(uint64_t sym) const
+    template <typename ctx_t, typename sym_t>
+    auto extend_with_match(ctx_t& ctx, sym_t sym, direction_t dir) const -> decltype(ctx.extend(sym, dir))
     {
-        if constexpr (requires (const idx_t& ix) { ix.seq_data(); }) {
-            return _index.seq_data().has_sequences() && sym == _index.seq_data().separator_sym();
-        } else {
-            return false;
-        }
+        if (is_separator(std::make_unsigned_t<sym_t>(sym))) return {ctx, false};
+        return ctx.extend(sym, dir);
     }
 
     /**
@@ -207,23 +210,39 @@ protected:
     }
 
     /**
-     * @brief returns whether a search context can be extended with the separator of the sequences of the index in
-     *        direction dir, i.e., whether an occurrence of its string is followed (dir == RIGHT) or preceded
-     *        (dir == LEFT) by the separator (always false for an index without sequences)
+     * @brief extends a search context with the separator of the sequences of the index
      * @tparam ctx_t type of the search context
      * @param ctx a search context
      * @param dir the direction
+     * @return (the extended search context, whether an occurrence of the string of ctx is followed (dir == RIGHT) or preceded
+     *         (dir == LEFT) by the separator: always false for an index without sequences); if not, the returned context is
+     *         invalid
      */
     template <typename ctx_t>
-    bool extends_with_separator(ctx_t ctx, direction_t dir) const
+    std::tuple<ctx_t, bool> extend_with_separator(ctx_t ctx, direction_t dir) const
     {
         if constexpr (requires (const idx_t& ix) { ix.seq_data(); }) {
-            if (!_index.seq_data().has_sequences()) return false;
-            return std::get<1>(ctx.extend(_index.seq_data().separator_sym(), dir));
-        } else {
-            return false;
+            if (_index.seq_data().has_sequences()) return ctx.extend(_index.seq_data().separator_sym(), dir);
         }
+
+        return {ctx, false};
     }
+
+    // returns whether a search context can be extended with the separator (see extend_with_separator)
+    template <typename ctx_t>
+    bool extends_with_separator(const ctx_t& ctx, direction_t dir) const { return std::get<1>(extend_with_separator(ctx, dir)); }
+
+    /**
+     * @brief returns whether a pattern contains the separator of the sequences of the index, which no symbol matches (see
+     *        is_sequence_separator); then the pattern has no occurrences without errors
+     * @param P a pattern
+     */
+    bool contains_separator(const inp_t& P) const
+    { return std::ranges::any_of(P, [&](auto sym) { return is_separator(std::make_unsigned_t<decltype(sym)>(sym)); }); }
+
+    // returns the number of occurrences of P without errors
+    uint64_t count_exact(const inp_t& P) const
+    { return contains_separator(P) ? 0 : _index.forward_index().count(P); }
 
     /**
      * @brief locates the occurrences of P without errors
@@ -238,6 +257,7 @@ protected:
     {
         const uint64_t m = P.size();
         std::vector<cigar_t<uint8_t>> cigars;
+        if (contains_separator(P)) return cigars;
 
         if constexpr (mode == CIGAR) {
             cigars.push_back(m > 0 ? cigar_t<uint8_t>{MATCH<uint8_t>(m)} : cigar_t<uint8_t>{});
@@ -278,9 +298,9 @@ protected:
 
 /**
  * @brief a partition of a pattern P into p parts, with the search context of each part: part i is P[beg(i), end(i)).
- *        The parts have equal lengths, or the bounds given to the constructor. The search context of a part is
- *        computed if no position of the part has a free symbol other than its own symbol (see apm_costs_t::has_free;
- *        always without an error model).
+ *        The parts have equal lengths, or the bounds given to the constructor. A part has a search context if no
+ *        position of the part has a free symbol other than its own symbol (see apm_costs_t::has_free; always without an
+ *        error model). The search context of a part is computed when it is first asked for.
  * @tparam idx_t the bidirectional index type
  * @tparam query_support whether the contexts support locate (LOCATE) or only count (COUNT)
  */
@@ -293,14 +313,21 @@ public:
     using ctx_t = typename idx_t::template apm_context_t<query_support>;
 
 protected:
+    // what is known about the search context of a part
+    enum part_context_t : uint8_t {
+        NOT_COMPUTED,    // no position of the part has a free symbol other than its own, and its context is not computed yet
+        OCCURS,          // its context is computed, and the part occurs in the text
+        DOES_NOT_OCCUR,  // its context is computed, and the part does not occur in the text
+        HAS_FREE_SYMBOLS // a position of the part has a free symbol other than its own, so the part has no context
+    };
+
     const idx_t& _index;
+    const inp_t& _P; // the pattern
 
     std::vector<uint64_t> _bounds; // [0..p] part i is P[_bounds[i], _bounds[i + 1]); _bounds[0] = 0, _bounds[p] = m
-    std::vector<ctx_t> _ctx;       // [0..p-1] the search context of part i (valid if _has_context[i] and _occurs[i])
-    std::vector<uint8_t> _occurs;  // [0..p-1] 1 <=> part i occurs in the text (valid if _has_context[i])
-    // [0..p-1] 1 <=> no position of part i has a free symbol other than its own, so _ctx[i] is the context of part i
-    std::vector<uint8_t> _has_context;
-    const apm_costs_t* _costs;     // the error model, or nullptr
+    mutable std::vector<ctx_t> _ctx; // [0..p-1] the search context of part i (valid if _state[i] is OCCURS)
+    mutable std::vector<part_context_t> _state; // [0..p-1] what is known about the search context of part i
+    const apm_costs_t* _costs; // the error model, or nullptr
 
     // returns whether P[i] has a free symbol other than itself
     bool is_free(uint64_t i) const { return _costs != nullptr && _costs->has_free(i); }
@@ -313,8 +340,8 @@ protected:
     }
 
     // whether the search context of a pattern can be looked up in context tables of the index (see move_rb::apm_context_of)
-    static constexpr bool has_context_tables = requires(const idx_t& idx, bool& occurs) {
-        idx.template apm_context_of<query_support>(std::span<const sym_t>(), occurs);
+    static constexpr bool has_context_tables = requires(const idx_t& idx, std::span<const sym_t> P) {
+        idx.template apm_context_of<query_support>(P);
     };
 
     /**
@@ -322,67 +349,47 @@ protected:
      * @param P the pattern
      * @param beg starting position of the part
      * @param end end position of the part (exclusive)
-     * @param occurs set to whether the part occurs in the text
-     * @return the search context of the part, or the context of its longest suffix that occurs
+     * @return (the search context of the longest suffix that occurs, whether the part occurs in the text), or
+     *         (the empty context, false) if the part contains the sequence separator
      */
-    ctx_t context_of(const inp_t& P, uint64_t beg, uint64_t end, bool& occurs) const;
+    std::tuple<ctx_t, bool> context_of(const inp_t& P, uint64_t beg, uint64_t end) const;
 
-    // returns the number of occurrences of part i, or 0 if it does not occur (only if _has_context[i])
-    uint64_t num_occ_of_part(uint64_t i) const { return _occurs[i] ? _ctx[i].num_occ() : 0; }
-
-    // computes the search context of each part of P from _bounds
-    void compute_contexts(const inp_t& P);
-
-    // the largest number of extensions of a context in num_occ
-    static constexpr uint64_t max_count_extensions = 512;
+    // computes the search context of part i if it has one that is not computed yet
+    void compute_context(uint64_t i) const
+    {
+        if (_state[i] != NOT_COMPUTED) return;
+        auto [ctx, occurs] = context_of(_P, _bounds[i], _bounds[i + 1]);
+        _ctx[i] = std::move(ctx);
+        _state[i] = occurs ? OCCURS : DOES_NOT_OCCUR;
+    }
 
 public:
     /**
-     * @brief partitions a pattern into p parts of equal length and computes the search context of each part
+     * @brief partitions a pattern into p parts of equal length
      * @param index the index to search in
-     * @param P the pattern
+     * @param P the pattern (it must outlive the partition)
      * @param p the number of parts (0 < p <= P.size())
      * @param params the query parameters (the error model)
      */
     apm_partition(const idx_t& index, const inp_t& P, uint64_t p, const apm_params_t& params)
-        : _index(index), _bounds(p + 1), _occurs(p, 0), _has_context(p, 1), _costs(params.costs)
-    {
-        assert(0 < p && p <= P.size());
-        const uint64_t m = P.size();
-        _bounds[0] = 0;
-        _bounds[p] = m;
-
-        for (uint64_t i = 1; i < p; i++) {
-            // each part contains at least one symbol
-            _bounds[i] = std::clamp<uint64_t>((i * m) / p, _bounds[i - 1] + 1, m - (p - i));
-        }
-
-        _ctx.reserve(p);
-        for (uint64_t i = 0; i < p; i++) _ctx.emplace_back(index);
-        compute_contexts(P);
-    }
+        : apm_partition(index, P, equal_part_bounds(P.size(), p), params) { assert(0 < p && p <= P.size()); }
 
     /**
-     * @brief partitions a pattern into the parts given by their bounds and computes the search context of each part
+     * @brief partitions a pattern into the parts given by their bounds
      * @param index the index to search in
-     * @param P the pattern
+     * @param P the pattern (it must outlive the partition)
      * @param bounds [0..p] part i is P[bounds[i], bounds[i + 1]) (bounds[0] = 0, bounds[p] = P.size())
      * @param params the query parameters (the error model)
      */
     apm_partition(const idx_t& index, const inp_t& P, std::vector<uint64_t> bounds, const apm_params_t& params)
-        : _index(index), _bounds(std::move(bounds)), _occurs(_bounds.size() - 1, 0),
-          _has_context(_bounds.size() - 1, 1), _costs(params.costs)
+        : _index(index), _P(P), _bounds(std::move(bounds)), _state(_bounds.size() - 1, NOT_COMPUTED), _costs(params.costs)
     {
-        for (uint64_t i = 0; i + 1 < _bounds.size(); i++) _ctx.emplace_back(index);
-        compute_contexts(P);
-    }
+        _ctx.reserve(_bounds.size() - 1);
 
-    // returns the number of occurrences of P[beg, end) in the text
-    uint64_t num_occ_of(const inp_t& P, uint64_t beg, uint64_t end) const
-    {
-        bool occurs;
-        const ctx_t ctx = context_of(P, beg, end, occurs);
-        return occurs ? ctx.num_occ() : 0;
+        for (uint64_t i = 0; i + 1 < _bounds.size(); i++) {
+            _ctx.emplace_back(index);
+            if (!has_no_free_symbol(_bounds[i], _bounds[i + 1])) _state[i] = HAS_FREE_SYMBOLS;
+        }
     }
 
     // returns the number of parts
@@ -391,15 +398,13 @@ public:
     // returns the bounds of the parts ([0..p], part i is P[bounds()[i], bounds()[i + 1]))
     const std::vector<uint64_t>& bounds() const { return _bounds; }
 
-    /**
-     * @brief returns the number of occurrences of the strings that part i matches: of the part itself, or with free symbols
-     *        of every string that has a free symbol of its position at each position
-     * @param P the pattern
-     * @param i the part
-     * @return the number of occurrences, or that of a prefix of the part (an upper bound) if it takes more than
-     *         max_count_extensions extensions of a context to compute it
-     */
-    uint64_t num_occ(const inp_t& P, uint64_t i) const;
+    // returns the number of occurrences of part i, or nothing if it has no search context (see has_context)
+    std::optional<uint64_t> num_occ(uint64_t i) const
+    {
+        if (_state[i] == HAS_FREE_SYMBOLS) return std::nullopt;
+        compute_context(i);
+        return _state[i] == OCCURS ? _ctx[i].num_occ() : 0;
+    }
 
     // returns the starting position of part i
     uint64_t beg(uint64_t i) const { return _bounds[i]; }
@@ -410,77 +415,16 @@ public:
     // returns the length of part i
     uint64_t length(uint64_t i) const { return _bounds[i + 1] - _bounds[i]; }
 
-    // returns whether part i occurs in the text (true if its context is not computed)
-    bool occurs(uint64_t i) const { return !_has_context[i] || _occurs[i]; }
+    // returns whether part i occurs in the text (true if it has no search context)
+    bool occurs(uint64_t i) const { compute_context(i); return _state[i] != DOES_NOT_OCCUR; }
 
-    // returns whether the search context of part i is computed (see _has_context)
-    bool has_context(uint64_t i) const { return _has_context[i]; }
+    // returns whether part i has a search context: no position of it has a free symbol other than its own
+    bool has_context(uint64_t i) const { return _state[i] != HAS_FREE_SYMBOLS; }
 
     // returns the search context of part i (valid if has_context(i) and occurs(i))
-    const ctx_t& context(uint64_t i) const { return _ctx[i]; }
+    const ctx_t& context(uint64_t i) const { compute_context(i); return _ctx[i]; }
 };
 
-template <typename idx_t, query_support_t query_support>
-inline auto apm_partition<idx_t, query_support>::context_of(const inp_t& P, uint64_t beg, uint64_t end, bool& occurs) const -> ctx_t
-{
-    if constexpr (has_context_tables) {
-        return _index.template apm_context_of<query_support>(
-            std::span<const sym_t>(P.data() + beg, end - beg), occurs);
-    } else {
-        ctx_t ctx(_index);
-        occurs = true;
-
-        for (uint64_t i = end; i > beg; i--) {
-            auto [next, ok] = ctx.extend(P[i - 1], LEFT);
-            if (!ok) { occurs = false; return ctx; }
-            ctx = std::move(next);
-        }
-
-        return ctx;
-    }
-}
-
-template <typename idx_t, query_support_t query_support>
-uint64_t apm_partition<idx_t, query_support>::num_occ(const inp_t& P, uint64_t i) const
-{
-    if (_has_context[i]) return num_occ_of_part(i);
-    // the contexts of the strings that the current prefix of the part matches, and those of the next longer prefix
-    std::vector<ctx_t> contexts { ctx_t(_index) };
-    std::vector<ctx_t> next_contexts;
-    uint64_t num_extensions = 0;
-
-    for (uint64_t pos = beg(i); pos < end(i) && !contexts.empty(); pos++) {
-        const uint8_t own_symbol = std::bit_cast<uint8_t>(P[pos]);
-        const std::span<const uint8_t> symbols = is_free(pos) ? _costs->free_symbols(pos) : std::span<const uint8_t>(&own_symbol, 1);
-        num_extensions += contexts.size() * symbols.size();
-        if (num_extensions > max_count_extensions) break;
-        next_contexts.clear();
-
-        for (ctx_t& ctx : contexts) {
-            for (const uint8_t c : symbols) {
-                auto [next_ctx, occurs] = ctx.extend(std::bit_cast<sym_t>(c), RIGHT);
-                if (occurs) next_contexts.emplace_back(std::move(next_ctx));
-            }
-        }
-
-        contexts.swap(next_contexts);
-    }
-
-    uint64_t num_occ = 0;
-    for (const ctx_t& ctx : contexts) num_occ += ctx.num_occ();
-    return num_occ;
-}
-
-template <typename idx_t, query_support_t query_support>
-inline void apm_partition<idx_t, query_support>::compute_contexts(const inp_t& P)
-{
-    for (uint64_t i = 0; i + 1 < _bounds.size(); i++) {
-        _has_context[i] = has_no_free_symbol(_bounds[i], _bounds[i + 1]);
-        if (!_has_context[i]) continue;
-        bool occurs;
-        _ctx[i] = context_of(P, _bounds[i], _bounds[i + 1], occurs);
-        _occurs[i] = occurs;
-    }
-}
+#include <move_rb/apm/apm.tpp>
 
 #endif // MOVE_R_MOVE_RB_APM_APM_HPP

@@ -422,7 +422,7 @@ inline auto move_rb<support>::search_context_t<query_support>::extend_impl(
 
         search_context_t ctx;
         idx->template load_context<query_support>(ctx, m + 1, entry, entry_R);
-        ctx.sym_lst = sym;
+        ctx.sym_lst = uint8_t(sym);
         return {ctx, true};
     }
 
@@ -474,7 +474,7 @@ inline auto move_rb<support>::search_context_t<query_support>::extend_impl(
 
     search_context_t ctx;
     extend_to_runs<dir>(ctx, first, last, b_R_old + num_smaller_syms);
-    ctx.sym_lst = sym;
+    ctx.sym_lst = uint8_t(sym);
 
     return {ctx, true};
 }

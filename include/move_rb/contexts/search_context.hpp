@@ -67,7 +67,7 @@ protected:
     STRING_UTILS_NO_UNIQUE_ADDRESS optional_member_t<query_support == LOCATE, sample_info_pack_t, 10> s;
 
     uint48_t m; // length of P
-    uint64_t sym_lst; // the last-added symbol
+    uint8_t sym_lst; // the last-added symbol (only for one-byte symbols)
 
     // the directions, for which the indices of the input intervals (b_, e_ resp. b_R_, e_R_) are valid:
     // NO_DIR (none), LEFT, RIGHT or BOTH_DIRS; an operation in direction dir updates only the indices

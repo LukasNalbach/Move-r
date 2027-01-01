@@ -25,12 +25,12 @@
  */
 
 /**
- * @file hamming_model.tpp
+ * @file hamming_search.tpp
  * @brief the methods of apm_hamming for queries with an error model
  */
 
-#ifndef MOVE_R_MOVE_RB_APM_MODEL_HAMMING_MODEL_TPP
-#define MOVE_R_MOVE_RB_APM_MODEL_HAMMING_MODEL_TPP
+#ifndef MOVE_R_MOVE_RB_APM_MODEL_HAMMING_SEARCH_TPP
+#define MOVE_R_MOVE_RB_APM_MODEL_HAMMING_SEARCH_TPP
 
 #include <move_rb/apm/hamming.hpp>
 
@@ -63,7 +63,7 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
         uint32_t position_idx; // index in positions of the next position to match
         uint32_t added_pos; // the position at which the symbol added with this state differs from P, or no_mismatch (CIGAR mode)
         uint16_t cost; // the cost of the path of this state
-        uint16_t num_errors; // the number of substitutions on the path of this state that count as errors (see apm_costs_t::tau)
+        uint16_t num_errors; // the number of errors that the search counts on the path of this state (see apm_costs_t::error_weight)
         uint16_t num_path_mismatches; // the number of positions on the path of this state that differ from P (CIGAR mode)
         uint8_t added_sym; // the text symbol at added_pos (CIGAR mode)
     };
@@ -117,7 +117,7 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
                     uint64_t r = costs.rank(sym);
                     uint16_t cost = st.cost;
                     counters_t counters = st.counters;
-                    bool counts_as_error = false; // whether the substitution counts as an error (see apm_costs_t::tau)
+                    uint64_t num_errors = 0; // the number of errors that the substitution counts (see apm_costs_t::error_weight)
 
                     if (!costs.matches(cur.pos, r)) {
                         uint16_t sub_cost = costs.sub(cur.pos, r);
@@ -125,10 +125,10 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
                         cost += sub_cost;
                         counters += costs.sub_count<counters_t>(cur.pos, r);
                         if (costs.exceeds(counters)) return;
-                        counts_as_error = sub_cost >= costs.tau();
+                        if (sub_cost >= costs.tau()) num_errors = costs.error_weight(sub_cost);
                     }
 
-                    uint64_t next_num_errors = st.num_errors + counts_as_error;
+                    uint64_t next_num_errors = st.num_errors + num_errors;
                     if (next_num_errors > S[cur.step].k_max || (part_ends && next_num_errors < S[cur.step].k_min)) return;
                     bool differs = !costs.matches(cur.pos, r);
 
@@ -137,7 +137,7 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
                         if (_tracks_path && differs) _path_mismatches.emplace_back(cur.pos, sym);
                         if (!scores || costs.fits_min_score(_path_mismatches)) add_result<query_support>(result, next_ctx, m);
                         if (_tracks_path && differs) _path_mismatches.pop_back();
-                    } else if (next_k_min <= next_num_errors + cur.num_remaining) {
+                    } else if (next_k_min <= next_num_errors + cur.num_remaining * costs.max_error_weight()) {
                         children.add(model_state_t{next_ctx, counters, uint32_t(next_position_idx),
                             uint32_t(differs ? cur.pos : no_mismatch), cost, uint16_t(next_num_errors),
                             uint16_t(st.num_path_mismatches + (differs ? 1 : 0)), differs ? sym : uint8_t(0)}, push);
@@ -145,9 +145,11 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
 
                 };
 
-                // P[cur.pos] can be an error: extend with every symbol; else with its free symbols only (never with the
-                // separator of the sequences)
-                if (st.num_errors < S[cur.step].k_max && next_k_min <= st.num_errors + 1 + cur.num_remaining) {
+                // P[cur.pos] can be an error within the bounds of the step and the cost bound: extend with every symbol; else
+                // with its free symbols only (never with the separator of the sequences)
+                if (costs.min_sub_cost(cur.pos) <= costs.bound() - st.cost
+                    && st.num_errors + costs.error_weight(costs.min_sub_cost(cur.pos)) <= S[cur.step].k_max
+                    && next_k_min <= st.num_errors + (1 + cur.num_remaining) * costs.max_error_weight()) {
                     auto ext_ctx = st.ctx.extend_phase();
                     ext_ctx.template prepare_extend_all<NO_TERM>(cur.dir);
 
@@ -158,8 +160,7 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
                     }
                 } else {
                     for (uint8_t c : costs.free_symbols(cur.pos)) {
-                        if (this->is_separator(c)) continue;
-                        auto [next_ctx, ok] = st.ctx.extend(c, cur.dir);
+                        auto [next_ctx, ok] = this->extend_with_match(st.ctx, c, cur.dir);
                         if (ok) add_child(next_ctx);
                     }
                 }
@@ -173,4 +174,4 @@ auto apm_hamming<idx_t>::search_model_counted(const inp_t& P, const search_schem
     return result;
 }
 
-#endif // MOVE_R_MOVE_RB_APM_MODEL_HAMMING_MODEL_TPP
+#endif // MOVE_R_MOVE_RB_APM_MODEL_HAMMING_SEARCH_TPP

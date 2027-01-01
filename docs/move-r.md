@@ -74,7 +74,7 @@ int main()
     std::cout << index.alphabet_size() << std::endl; // -> 5
     std::cout << index.num_bwt_runs() << std::endl; // -> 9
     std::cout << index.balancing_parameter() << std::endl; // -> 8
-    std::cout << format_size(index.size_in_bytes()) << std::endl; // ~> 40 KB
+    std::cout << format_size(index.size_in_bytes()) << std::endl; // ~> 1200 B
 
     // count support only, built with the prefix-free parsing, at most 2
     // threads, balancing parameter 4
@@ -220,7 +220,9 @@ These functions return the BWT, the suffix array and the text:
 - `SA_range` returns a range of the suffix array. It needs a support that locates all occurrences.
 - `revert` returns the text.
 
-`SA(i)` decodes the suffix array from the start of the BWT run that contains i.
+With `_locate_rlzsa`, let j be the start of the BWT run containing i. `SA(i)` reads the sample SA[j] and decodes
+i − j differences, possibly across several phrases. After locating the first difference, decoding takes O(i − j + 1)
+time in total and O(ℓ) time per phrase, where ℓ is the length of the longest RLZ phrase.
 
 `BWT_range` and `SA_range` take `retrieve_params`, which contain the range `[l, r]` (default: all positions) and the
 number of threads. The functions can also write to a file or report each value to a function. With more than one thread,
@@ -261,7 +263,7 @@ int main()
         { .l = 2, .r = 4, .num_threads = 1 });
     std::cout << std::endl; // -> 7 0 3
 
-    // random access to the suffix array (_locate_rlzsa)
+    // decode SA[3] and the range SA[8..10] from BWT run samples
     std::cout << index.SA(3) << std::endl; // -> 0
     index.SA_range(8, 10, [](uint64_t s) { std::cout << s << " "; });
     std::cout << std::endl; // -> 4 6 9

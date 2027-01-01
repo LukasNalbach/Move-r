@@ -455,7 +455,6 @@ struct move_r_adapter {
         cli.mode = params.mode;
         cli.num_threads = params.num_threads;
         cli.fasta_mode = true;
-        cli.fasta_alphabet = fasta.alphabet;
         cli.path_input_files = { fasta.path };
         cli.input_bytes = input_file_size(fasta.path);
         const bool pfp_fails = gen() % 2 == 0;

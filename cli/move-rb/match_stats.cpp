@@ -125,7 +125,7 @@ void run_queries(const move_rb<support>& index, pattern_reader& reader)
 
     std::vector<thread_state_t> states(threads);
     pattern_processing_t processing { .threads = threads, .num_interleaved = num_interleaved,
-        .reverse_complements = cli.options.reverse_complements,
+        .reverse_complements = cli.options.reverse_complements, .upper_case = index.seq_data().has_sequences(),
         .outputs = { cli.output_file.is_open() ? &cli.output_file : nullptr } };
 
     const pattern_totals_t totals = process_patterns(reader, processing,

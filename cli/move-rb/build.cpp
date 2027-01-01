@@ -66,9 +66,9 @@ void print_help(std::ostream& out)
     h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated; "
         + compressed_input_help);
     h.group("input");
-    print_fasta_options(h, "FASTA mode: strip the header lines, replace each run of symbols outside the alphabet of "
-        "-alphabet with one separator symbol, which cannot be matched, and store the names and boundaries of the sequences "
-        "(for SAM and PAF output)");
+    print_fasta_options(h, "FASTA mode: replace each header line and each run of characters that are not printable with one "
+        "separator symbol, which cannot be matched, convert the sequences to upper case and store the names and boundaries "
+        "of the sequences (for SAM and PAF output)");
     h.option("-keep-order", "", "map the symbols in their order in the input (default: by decreasing frequency); "
         "then the extract modes write the suffix arrays and BWTs in the lexicographic order of the input");
     h.group("what is stored");

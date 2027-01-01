@@ -54,7 +54,7 @@
  *        so far must be in [k_min, k_max]
  */
 struct search_step_t {
-    uint16_t part;  // [0..p-1] the index of the part
+    uint32_t part;  // [0..p-1] the index of the part
     uint16_t k_min; // the lower bound on the number of errors after this step
     uint16_t k_max; // the upper bound on the number of errors after this step
 };
@@ -70,7 +70,48 @@ struct search_scheme_t {
     uint16_t k = 0; // the maximum number of errors
     uint64_t p = 1; // the number of parts
     std::vector<search_t> S = {{{0, 0, 0}}}; // the searches (by default, the exact search of one part)
+    /* whether the edit-distance search can replace a partial alignment without checking the lower bounds on its
+       replacement (see has_nested_lower_bounds and table_scheme). Otherwise the search without an error model uses
+       lower bounds of 0, and the search with exact labels checks the bounds in min_replacing_errors_t */
+    bool edit_lower_bounds = false;
 };
+
+/**
+ * @brief returns whether the lower bounds of a scheme are nested: of the ranges of parts that the searches have matched after
+ *        their steps with a lower bound above 0, each two are equal or one contains the other
+ * @param scheme the search scheme
+ */
+inline bool has_nested_lower_bounds(const search_scheme_t& scheme)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> ranges; // the first and the last part of each of these ranges
+
+    for (const search_t& S : scheme.S) {
+        if (S.empty()) continue;
+        uint32_t first = S[0].part, last = S[0].part;
+
+        for (const search_step_t& step : S) {
+            first = std::min(first, step.part);
+            last = std::max(last, step.part);
+            if (step.k_min > 0) ranges.emplace_back(first, last);
+        }
+    }
+
+    // in increasing order of their lengths, each range has to lie in the next one
+    std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) { return a.second - a.first < b.second - b.first; });
+
+    for (uint64_t x = 1; x < ranges.size(); x++) {
+        if (ranges[x].first > ranges[x - 1].first || ranges[x].second < ranges[x - 1].second) return false;
+    }
+
+    return true;
+}
+
+// returns a scheme with edit_lower_bounds set if its lower bounds are nested (see has_nested_lower_bounds)
+inline search_scheme_t with_edit_lower_bounds(search_scheme_t scheme)
+{
+    scheme.edit_lower_bounds = has_nested_lower_bounds(scheme);
+    return scheme;
+}
 
 // returns whether a pattern with m symbols is long enough for the search scheme: the searches need more symbols than parts
 inline bool fits_search_scheme(uint64_t m, const search_scheme_t& scheme) { return m > scheme.p; }
@@ -107,22 +148,22 @@ inline search_scheme_t balance_scheme(uint16_t k)
         s.reserve(p);
 
         for (uint64_t t = 0; t <= j; t++) {
-            s.emplace_back(search_step_t{.part = (uint16_t)(j - t), .k_min = 0, .k_max = (uint16_t)(2 * t < j ? t : j)});
+            s.emplace_back(search_step_t{.part = (uint32_t)(j - t), .k_min = 0, .k_max = (uint16_t)(2 * t < j ? t : j)});
         }
 
         for (uint64_t t = j + 1; t < p; t++) {
-            s.emplace_back(search_step_t{.part = (uint16_t)t, .k_min = (uint16_t)(t - j),
+            s.emplace_back(search_step_t{.part = (uint32_t)t, .k_min = (uint16_t)(t - j),
                 .k_max = (uint16_t)std::min<uint64_t>(k, 2 * t - 1)});
         }
 
         S.emplace_back(std::move(s));
     }
 
-    return search_scheme_t {
+    return with_edit_lower_bounds({
         .k = k,
         .p = p,
         .S = std::move(S)
-    };
+    });
 }
 
 /**
@@ -136,27 +177,27 @@ inline search_scheme_t pigeon_hole_scheme(uint16_t k)
     std::vector<search_t> S;
     S.reserve(k + 1);
 
-    for (int16_t i = 0; i < k + 1; i++) {
+    for (int64_t i = 0; i < k + 1; i++) {
         search_t s;
         s.reserve(p);
-        s.emplace_back(search_step_t{.part = (uint16_t)i, .k_min = 0, .k_max = 0});
+        s.emplace_back(search_step_t{.part = (uint32_t)i, .k_min = 0, .k_max = 0});
 
-        for (int16_t j = i + 1; uint64_t(j) < p; j++) {
-            s.emplace_back(search_step_t{.part = (uint16_t)j, .k_min = 0, .k_max = k});
+        for (int64_t j = i + 1; uint64_t(j) < p; j++) {
+            s.emplace_back(search_step_t{.part = (uint32_t)j, .k_min = 0, .k_max = k});
         }
 
-        for (int16_t j = i - 1; j >= 0; j--) {
-            s.emplace_back(search_step_t{.part = (uint16_t)j, .k_min = 0, .k_max = k});
+        for (int64_t j = i - 1; j >= 0; j--) {
+            s.emplace_back(search_step_t{.part = (uint32_t)j, .k_min = 0, .k_max = k});
         }
 
         S.emplace_back(std::move(s));
     }
 
-    return search_scheme_t {
+    return with_edit_lower_bounds({
         .k = k,
         .p = p,
         .S = std::move(S)
-    };
+    });
 }
 
 /**
@@ -170,26 +211,26 @@ inline search_scheme_t suffix_filter_scheme(uint16_t k)
     std::vector<search_t> S;
     S.reserve(k + 1);
 
-    for (int16_t i = 0; i < k + 1; i++) {
+    for (int64_t i = 0; i < k + 1; i++) {
         search_t s;
         s.reserve(p);
 
-        for (int16_t j = i; uint64_t(j) < p; j++) {
-            s.emplace_back(search_step_t{.part = (uint16_t)j, .k_min = 0, .k_max = (uint16_t)(j - i)});
+        for (int64_t j = i; uint64_t(j) < p; j++) {
+            s.emplace_back(search_step_t{.part = (uint32_t)j, .k_min = 0, .k_max = (uint16_t)(j - i)});
         }
 
-        for (int16_t j = i - 1; j >= 0; j--) {
-            s.emplace_back(search_step_t{.part = (uint16_t)j, .k_min = 0, .k_max = k});
+        for (int64_t j = i - 1; j >= 0; j--) {
+            s.emplace_back(search_step_t{.part = (uint32_t)j, .k_min = 0, .k_max = k});
         }
 
         S.emplace_back(std::move(s));
     }
 
-    return search_scheme_t {
+    return with_edit_lower_bounds({
         .k = k,
         .p = p,
         .S = std::move(S)
-    };
+    });
 }
 
 /**
@@ -203,28 +244,53 @@ inline search_scheme_t zero_one_scheme(uint16_t k)
     std::vector<search_t> S;
     S.reserve(k + 1);
 
-    for (int16_t i = 0; i < k + 1; i++) {
+    for (int64_t i = 0; i < k + 1; i++) {
         search_t s;
         s.reserve(p);
-        s.emplace_back(search_step_t{.part = (uint16_t)i, .k_min = 0, .k_max = 0});
-        s.emplace_back(search_step_t{.part = (uint16_t)(i + 1), .k_min = 0, .k_max = (uint16_t)(i == k ? 0 : 1)});
+        s.emplace_back(search_step_t{.part = (uint32_t)i, .k_min = 0, .k_max = 0});
+        s.emplace_back(search_step_t{.part = (uint32_t)(i + 1), .k_min = 0, .k_max = (uint16_t)(i == k ? 0 : 1)});
 
-        for (int16_t j = i + 2; uint64_t(j) < p; j++) {
-            s.emplace_back(search_step_t{.part = (uint16_t)j, .k_min = 0, .k_max = k});
+        for (int64_t j = i + 2; uint64_t(j) < p; j++) {
+            s.emplace_back(search_step_t{.part = (uint32_t)j, .k_min = 0, .k_max = k});
         }
 
-        for (int16_t j = i - 1; j >= 0; j--) {
-            s.emplace_back(search_step_t{.part = (uint16_t)j, .k_min = 0, .k_max = k});
+        for (int64_t j = i - 1; j >= 0; j--) {
+            s.emplace_back(search_step_t{.part = (uint32_t)j, .k_min = 0, .k_max = k});
         }
 
         S.emplace_back(std::move(s));
     }
 
-    return search_scheme_t {
+    return with_edit_lower_bounds({
         .k = k,
         .p = p,
         .S = std::move(S)
-    };
+    });
+}
+
+/**
+ * @brief returns the mirror of a search scheme: part i of each search becomes part p - 1 - i, so the mirror is complete if
+ *        the scheme is (see parse_search_scheme)
+ * @param scheme the search scheme
+ */
+inline search_scheme_t mirrored_scheme(const search_scheme_t& scheme)
+{
+    search_scheme_t mirror = scheme;
+    for (search_t& S : mirror.S) for (search_step_t& step : S) step.part = uint32_t(scheme.p - 1 - step.part);
+    return mirror;
+}
+
+// returns whether, in every search of a scheme, the steps before the step that matches a part have the lower bound 0
+inline bool has_lower_bounds_from(const search_scheme_t& scheme, uint64_t part)
+{
+    for (const search_t& S : scheme.S) {
+        for (const search_step_t& step : S) {
+            if (step.part == part) break;
+            if (step.k_min > 0) return false;
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -278,7 +344,7 @@ inline search_scheme_t parse_search_scheme(const std::string& str)
     int64_t p = header_value(line, "p=");
     int64_t k = header_value(line, "k=");
 
-    // a part index and an error count are stored in a uint16_t
+    // the numbers of a scheme file are stored in a uint16_t
     constexpr int64_t max_count = std::numeric_limits<uint16_t>::max();
 
     if (p < 1 || p > max_count + 1 || k < 0 || k > max_count) {
@@ -326,11 +392,11 @@ inline search_scheme_t parse_search_scheme(const std::string& str)
         S.emplace_back(std::move(s));
     }
 
-    return search_scheme_t {
+    return with_edit_lower_bounds({
         .k = (uint16_t)k,
         .p = uint64_t(p),
         .S = std::move(S)
-    };
+    });
 }
 
 #endif // MOVE_R_MOVE_RB_APM_SCHEMES_SEARCH_SCHEMES_HPP

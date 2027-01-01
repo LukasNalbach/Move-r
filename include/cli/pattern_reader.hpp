@@ -124,10 +124,11 @@ inline std::pair<uint64_t, uint64_t> read_patterns_header(std::istream& patterns
     return { num_patterns_from_header(header), pattern_length_from_header(header) };
 }
 
-// the description of a patterns file in the help texts of the command-line tools (see pattern_reader)
-inline const std::string patterns_file_help = "the patterns, in pizza&chili, FASTA or FASTQ format or one per line "
-    "(detected from the input; a file of one pattern per line whose first pattern starts with '>' is read as FASTA), also "
-    "compressed with gzip (only a file, not stdin)";
+// the description of a patterns file in the help texts of the command-line tools (see pattern_reader and
+// pattern_processing_t::upper_case)
+inline const std::string patterns_file_help = "the patterns (converted to upper case if the index was built in the FASTA "
+    "mode), in pizza&chili, FASTA or FASTQ format or one per line (detected from the input; a file of one pattern per line "
+    "whose first pattern starts with '>' is read as FASTA), also compressed with gzip (only a file, not stdin)";
 
 /**
  * @brief reads patterns in one of four formats, which is detected from the input: pizza&chili (a first line

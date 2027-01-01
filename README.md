@@ -10,7 +10,7 @@ for repetitive texts. The BWT is a permutation of the text, and a run is a maxim
   occurrences of a pattern, reconstructs the text and gives access to the BWT and the suffix array. It also computes
   matching statistics and maximal exact matches (MEMs). The text can consist of bytes or of integers.
 - **Move-rb** (`move_rb`) is the bi-directional variant of Move-r [7]: it can extend a pattern on both sides. It uses
-  search schemes [5, 6] to find the occurrences with at most k errors (Hamming or edit distance). It also lists the
+  search schemes [5, 6, 8] to find the occurrences with at most k errors (Hamming or edit distance). It also lists the
   documents that contain a pattern.
 
 The indexes need the suffix array to locate occurrences. They store it in move data structures or compressed with
@@ -144,14 +144,12 @@ The modes `build` and `multi-mums` read the text from a file. They recognize the
 file:
 
 - **FASTA**: Each header line is replaced by a separator symbol, which no pattern matches. The sequences are converted
-  to upper case; `N` and the other IUPAC codes are kept. Several FASTA files can be given. The option `-fasta on` or
-  `-fasta off` overrides the detection.
+  to upper case; `N` and the other IUPAC codes are kept. A run of characters that are not printable, such as spaces, is
+  also replaced by one separator symbol. Several FASTA files can be given. The option `-fasta on` or `-fasta off`
+  overrides the detection.
 - **gzip and bgzip**: The text is decompressed while it is read. The decompressed text is not written to the disk.
 - **[AGC](https://github.com/refresh-bio/agc) archives**: The archive is read like a FASTA file with all samples, in the
   order of `agc listset`. Only the compressed archive is kept in memory.
-
-The option `-alphabet <symbols>` restricts the alphabet of FASTA files. Each run of other symbols is then also replaced
-by one separator symbol. Therefore, the positions in a sequence differ from the positions in the file.
 
 The options `-agc-samples <names>` and `-agc-exclude <names>` select samples of an AGC archive or leave samples out. The
 names are separated by commas, and `*` stands for any string:
@@ -164,7 +162,7 @@ move-rb build -agc-exclude 'GRCh38*,chm13*' genomes.agc
 
 The patterns are read from a FASTA file, a FASTQ file, a file in the Pizza&Chili format or a file with one pattern per
 line. The file can be compressed with gzip or bgzip. If no patterns file is given, `count` and `locate` read from the
-standard input.
+standard input. For an index of FASTA files, the patterns are converted to upper case.
 
 ### Index files and temporary files
 
@@ -478,6 +476,9 @@ iScience, 24(7):102687, 2021. ([paper](https://www.cell.com/iscience/fulltext/S2
 
 [7] Johannes Fischer and Lukas Nalbach. Move-rb: Faster Bi-Directional r-indexes and Approximate Pattern Matching.
 Accepted at the SIAM Symposium on Algorithm Engineering and Experiments (ALENEX), 2027. ([paper](https://arxiv.org/abs/2609.30089))
+
+[8] Lukas Nalbach. Balance Schemes: Faster, Arbitrary-k Search Schemes for Approximate Pattern Matching.
+arXiv preprint arXiv:2612.46882, 2026. ([paper](https://arxiv.org/abs/2612.46882))
 
 ## License
 

@@ -69,7 +69,6 @@ struct build_cli_t {
     bool construction_mode_given = false; // whether -c was given (see build_with_fallback)
     fasta_option fasta = fasta_option::detect; // -fasta
     bool fasta_mode = false; // whether the input files are read in the FASTA mode (see read_input_files)
-    std::string fasta_alphabet = std::string(fasta_default_alphabet); // -alphabet
     agc_samples samples; // -agc-samples, -agc-exclude
     bool reorder_alphabet = true; // false <=> -keep-order (see move_r_params::reorder_alphabet)
     std::string index_base_name; // -o (default: the first input file)
@@ -103,8 +102,7 @@ inline double read_nonnegative_number(cli_arguments& args, const std::string& op
 }
 
 /**
- * @brief reads one of the options -o, -p, -balance, -c, -m, -m-mds, -fasta, -alphabet, -agc-samples, -agc-exclude and
- *        -keep-order
+ * @brief reads one of the options -o, -p, -balance, -c, -m, -m-mds, -fasta, -agc-samples, -agc-exclude and -keep-order
  * @param args the arguments, positioned after the option
  * @param option the option
  * @param cli the options
@@ -135,8 +133,6 @@ inline bool read_build_option(cli_arguments& args, const std::string& option, bu
             throw std::runtime_error("cannot open or create " + path);
     } else if (option == "-fasta") {
         cli.fasta = read_fasta_option(args);
-    } else if (option == "-alphabet") {
-        cli.fasta_alphabet = args.value(option);
     } else if (option == "-keep-order") {
         cli.reorder_alphabet = false;
     } else {
@@ -177,26 +173,13 @@ inline void read_input_files(cli_arguments& args, build_cli_t& cli)
 // ############################# HELP #############################
 
 /**
- * @brief prints the option -alphabet <symbols> of the FASTA mode
- * @param h the help printer
- * @param default_alphabet the alphabet if the option is not given
- */
-inline void print_alphabet_option(help_printer& h, std::string_view default_alphabet = fasta_default_alphabet)
-{
-    h.option("-alphabet <symbols>", "a string of symbols (default: " + (default_alphabet == fasta_default_alphabet
-        ? std::string("every printable character") : std::string(default_alphabet)) + ")",
-        "in the FASTA mode: the symbols kept verbatim");
-}
-
-/**
- * @brief prints the options -fasta, -alphabet, -agc-samples and -agc-exclude
+ * @brief prints the options -fasta, -agc-samples and -agc-exclude
  * @param h the help printer
  * @param fasta_explanation the explanation of -fasta
  */
 inline void print_fasta_options(help_printer& h, const std::string& fasta_explanation)
 {
     h.option_fasta(fasta_explanation);
-    print_alphabet_option(h);
     h.option_agc_samples();
 }
 
@@ -381,10 +364,9 @@ struct fasta_cli_t {
             }
 
             // the parsing renames the symbols after it has read the file, so each of them must be at least min_symbol
-            const bool can_read_once = std::ranges::all_of(cli.fasta_alphabet, [](char c) {
-                return std::bit_cast<uint8_t>(c) >= pfp_rlbwt::min_symbol; });
+            static_assert(std::bit_cast<uint8_t>(fasta_default_alphabet.front()) >= pfp_rlbwt::min_symbol);
 
-            if (read_once && can_read_once && cli.mode == _pfp) {
+            if (read_once && cli.mode == _pfp) {
                 reads_once = true;
                 return;
             }
@@ -417,8 +399,7 @@ struct fasta_cli_t {
         auto time = now();
         log_phase_start(true, time, cli.path_input_files.size() == 1 ? "scanning the FASTA file" : "scanning the FASTA files");
         phase_progress progress(true, cli.input_bytes);
-        fasta_scan_t scan = scan_fasta(cli.path_input_files, cli.fasta_alphabet, fasta_separator_symbol, true,
-            cli.num_threads, &progress);
+        fasta_scan_t scan = scan_fasta(cli.path_input_files, fasta_separator_symbol, true, cli.num_threads, &progress);
         progress.finish();
         log_phase_end(true, time, cli.measurement(), "time_scan_fasta");
         data = std::move(scan.data);
@@ -444,7 +425,8 @@ struct fasta_cli_t {
             path_text = temporary_file_path("move-r_fasta_", cli.path_input_files[0]);
             auto time = now();
             log_phase_start(true, time, "storing the FASTA text");
-            process_fasta(cli.path_input_files, path_text, cli.fasta_alphabet, fasta_separator_symbol, true, cli.num_threads);
+            process_fasta(cli.path_input_files, path_text, std::string(fasta_default_alphabet), fasta_separator_symbol, true,
+                cli.num_threads);
             log_phase_end(true, time, cli.measurement(), "time_preprocess_fasta");
         }
 
@@ -465,7 +447,6 @@ struct fasta_cli_t {
             if (mode == _pfp) {
                 return fasta_input_t {
                     .separator = (uint8_t) fasta_separator_symbol,
-                    .alphabet = cli.fasta_alphabet,
                     .read_once = &read_once_scan };
             }
 
@@ -476,7 +457,6 @@ struct fasta_cli_t {
             .text_len = text_size,
             .byte_freqs = scanned ? freq.data() : nullptr,
             .separator = (uint8_t) fasta_separator_symbol,
-            .alphabet = cli.fasta_alphabet,
             .index_samples = scanned ? samples.data() : nullptr,
             .num_index_samples = samples.size(),
             .sequences = &data };

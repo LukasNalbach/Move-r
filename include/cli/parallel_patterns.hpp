@@ -82,6 +82,7 @@ struct pattern_processing_t {
     uint64_t threads = 1; // the number of threads
     uint64_t num_interleaved = 1; // the number of patterns a thread processes alternately
     bool reverse_complements = false; // true <=> each pattern is followed by its reverse complement (named <name>_rc)
+    bool upper_case = false; // true <=> each pattern is converted to upper case, as the sequences of a FASTA text are (see scan_fasta)
     std::vector<std::ostream*> outputs {}; // the output streams (nullptr: not written); each pattern has one buffer per stream
     std::string prefix {}; // the symbols added before each pattern
     std::string suffix {}; // the symbols added after each pattern
@@ -266,6 +267,7 @@ inline void read_pattern_block(pattern_reader& reader, const pattern_processing_
             p.quality.clear();
         }
 
+        if (options.upper_case) to_upper_case(p.seq);
         block.size++;
         block.symbols += p.seq.size();
 

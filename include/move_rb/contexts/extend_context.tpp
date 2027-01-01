@@ -239,7 +239,7 @@ auto move_rb<support>::extend_context_t<query_support>::extend_next() -> search_
 
         search_context_t<query_support> new_ctx;
         idx->template load_context<query_support>(new_ctx, tbl_len, entry, entry_R);
-        new_ctx.sym_lst = idx->unmap_symbol(sym);
+        new_ctx.sym_lst = uint8_t(idx->unmap_symbol(sym));
         cur++;
         read_table_symbol();
 
@@ -250,7 +250,7 @@ auto move_rb<support>::extend_context_t<query_support>::extend_next() -> search_
     const uint64_t i_sym = next_internal_symbol();
     search_context_t<query_support> new_ctx;
     ctx->template extend_to_runs<dir>(new_ctx, next_first_run(), next_last_run(), b_R_nxt);
-    new_ctx.sym_lst = idx->unmap_symbol(i_sym);
+    new_ctx.sym_lst = uint8_t(idx->unmap_symbol(i_sym));
 
     // the interval of the other direction of the next extension starts after the one of this extension
     b_R_nxt += new_ctx.num_occ();

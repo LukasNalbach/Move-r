@@ -41,6 +41,7 @@
 #include <limits>
 #include <ostream>
 #include <ranges>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -234,7 +235,7 @@ inline const std::vector<uint16_t>& first_column_without_deletion(bool first_mat
 }
 
 /**
- * @brief aligns P against the prefix M[0..len) of M with the fewest errors e, without a deletion at the start (the
+ * @brief aligns P against the nonempty prefix M[0..len) of M with the fewest errors e, without a deletion at the start (the
  *        shortest prefix on ties, as edit_dist_anchored_prefix), and computes the CIGAR of the alignment (INS: a symbol
  *        of P that is not in M, DEL: a symbol of M that is not in P); the CIGAR neither starts nor ends with a deletion
  * @tparam seq1_t random-access sequence type of the pattern
@@ -257,9 +258,9 @@ inline std::tuple<uint64_t, uint64_t, cigar_t<std::ranges::range_value_t<seq2_t>
 
     /* P[1..n1) is the input of the matrix and M its query; the first column contains the alignments of P[0] (see
        first_column_without_deletion). An alignment against M[0..len) has at least |len - n1| errors, and at least
-       len - n1 + 1 if P[0] does not match M[0], so len lies in [len_min, len_max] */
+       len - n1 + 1 if P[0] does not match M[0], and the empty prefix is no occurrence, so len lies in [len_min, len_max] */
     const bool first_matches = n2 > 0 && P[0] == M[0];
-    const int64_t len_min = n1 > k ? n1 - k : 0;
+    const int64_t len_min = std::max<int64_t>(n1 - k, 1);
     const int64_t len_max = std::min<int64_t>(n2, n1 + k - (first_matches ? 0 : 1));
     assert(len_max <= edit_distance_max_length);
 

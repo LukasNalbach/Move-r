@@ -91,11 +91,9 @@ public:
     static constexpr uint16_t block_diag_bit = 2 * max_supported_errors; // bit of the main diagonal in the first row of a block
 
 protected:
-    /* a row i of the band (D0, HP and HN of Myers/Hyyrö): the horizontal delta of a cell (i, j) is its distance minus
-       the distance of the cell (i, j - 1), its diagonal delta is its distance minus the distance of the cell
-       (i - 1, j - 1) */
+    // a row i of the band (HP and HN of Myers/Hyyrö): the horizontal delta of a cell (i, j) is its distance minus the
+    // distance of the cell (i, j - 1)
     struct row_state_t {
-        word_t diag_zero; // D0: the bits of the cells whose diagonal delta is 0
         word_t dh_pos; // HP: the bits of the cells whose horizontal delta is +1
         word_t dh_neg; // HN: the bits of the cells whose horizontal delta is -1
         word_t last_active_bit; // the bit of the rightmost cell of the band with a distance <= _k_max (one set bit)
@@ -291,10 +289,10 @@ public:
         const uint64_t block = i / half_word;
         const uint16_t offset = i % half_word;
 
-        // HP, HN, D0, VP and VN as in Myers/Hyyrö; Eq: the bits of the columns that match sym (see _match_masks)
+        /* HP, HN, D0, VP and VN as in Myers/Hyyrö; D0: the bits of the cells whose diagonal delta is 0, i.e., whose distance
+           is the distance of the cell (i - 1, j - 1); Eq: the bits of the columns that match sym (see _match_masks) */
         word_t& HP = _rows[i].dh_pos;
         word_t& HN = _rows[i].dh_neg;
-        word_t& D0 = _rows[i].diag_zero;
         word_t& last_active_bit = _rows[i].last_active_bit;
         const uint8_t rank = map_sym(sym);
         const word_t Eq = (rank == uint8_t(-1)) ? word_t(0) : _match_masks[block * _sigma + rank];
@@ -312,7 +310,7 @@ public:
         }
 
         // bit-parallel update of Myers/Hyyrö
-        D0 = (((Eq & HP) + HP) ^ HP) | Eq | HN;
+        const word_t D0 = (((Eq & HP) + HP) ^ HP) | Eq | HN;
         word_t VP = HN | ~(D0 | HP);
         word_t VN = D0 & HP;
         HP = (VN << 1) | ~(D0 | (VP << 1));
@@ -343,56 +341,66 @@ public:
      *        of row i to at most dist + |j|; requires i < half_word (row i lies in the first block), and the band of
      *        row i must contain the cells (i, j) with 0 <= j <= _k_max - dist
      * @param i [0..num_rows()-1] a computed row
-     * @param dist the distance of the new alignment in cell (i, 0)
-     * @return false if all distances of the band in row i exceed _k_max, else true
+     * @param dist the distance of the new alignment in cell (i, 0), at most _k_max
+     * @param is_active whether a distance of the band in row i is at most _k_max before the alignment is added
      */
-    bool add_alignment_start(pos_t i, uint16_t dist)
+    void add_alignment_start(pos_t i, uint16_t dist, bool is_active)
     {
-        assert(i < _num_rows && i < half_word);
+        assert(i < _num_rows && i < half_word && dist <= _k_max);
         assert(i <= _band_left && dist + i + _band_right >= _k_max);
         row_state_t& row = _rows[i];
         const uint16_t diag_bit = i + block_diag_bit;
+        const uint16_t start_bit = block_diag_bit; // the bit of the cell (i, 0)
 
-        // the horizontal delta of the cell at bit b
-        auto delta = [&](uint16_t b) { return int32_t((row.dh_pos >> b) & 1) - int32_t((row.dh_neg >> b) & 1); };
+        // the horizontal delta of the cell at bit b: its distance minus the distance of the cell at bit b - 1
+        auto delta = [&](uint16_t b) { return int32_t(test_bit(row.dh_pos, b)) - int32_t(test_bit(row.dh_neg, b)); };
 
-        /* the distances of row i at all bits of the word: [0..bits_per_word-1] vals[b] is the distance in the cell at
-           bit b, in column i + b - diag_bit */
-        std::array<int32_t, bits_per_word> vals;
-        vals[diag_bit] = row.diag_distance;
-        for (uint16_t b = diag_bit + 1; b < bits_per_word; b++) vals[b] = vals[b - 1] + delta(b);
-        for (uint16_t b = diag_bit; b > 0; b--) vals[b - 1] = vals[b] - delta(b);
-        const int32_t v0 = vals[0]; // the distance at bit 0 before the alignment is added
+        // the distances of adjacent cells of a row differ by at most 1, so no distance is lowered if the one in cell (i, 0) is not
+        const int32_t start_distance = int32_t((*this)(i, 0));
+        if (start_distance <= dist) return;
 
-        for (uint16_t b = 0; b < bits_per_word; b++) {
-            int32_t j = int32_t(i) + b - diag_bit;
-            vals[b] = std::min<int32_t>(vals[b], dist + (j < 0 ? -j : j));
+        /* the distances on the new alignment grow by 1 per column away from column 0, so the lowered cells are those from the cell
+           (i, 0) to both sides up to the first cell whose distance is at most the one on the new alignment: the bits [left, right];
+           after is the distance of the cell at bit right + 1, before the one of the cell at bit left - 1 (if these cells exist) */
+        uint16_t left = start_bit, right = start_bit;
+        int32_t distance = start_distance, after = 0, before = 0;
+
+        while (right + 1 < bits_per_word) {
+            after = distance + delta(right + 1);
+            if (after <= int32_t(dist) + (right + 1 - start_bit)) break;
+            distance = after;
+            right++;
         }
 
-        /* re-encode the horizontal deltas; if the distance at bit 0 was lowered, the cell left of bit 0 is taken to have
-           a distance one higher (on the new alignment, the distances grow by 1 per column away from column 0) */
-        word_t dh_pos = row.dh_pos & word_t(1), dh_neg = row.dh_neg & word_t(1);
-        if (vals[0] < v0) { dh_pos = 0; dh_neg = 1; }
+        distance = start_distance;
 
-        for (uint16_t b = 1; b < bits_per_word; b++) {
-            if (vals[b] > vals[b - 1]) dh_pos |= word_t(1) << b;
-            else if (vals[b] < vals[b - 1]) dh_neg |= word_t(1) << b;
+        while (left > 0) {
+            before = distance - delta(left);
+            if (before <= int32_t(dist) + (start_bit - (left - 1))) break;
+            distance = before;
+            left--;
         }
 
-        row.dh_pos = dh_pos;
-        row.dh_neg = dh_neg;
-        row.diag_distance = vals[diag_bit];
+        // the bits [first, last] of a word
+        auto bits = [](uint16_t first, uint16_t last) { return ((~word_t(0)) >> (bits_per_word - 1 - (last - first))) << first; };
 
-        // the rightmost cell of the band with a distance <= _k_max
-        for (uint16_t b = diag_bit + _band_right + 1; b-- > diag_bit - _band_left;) {
+        /* the horizontal deltas: -1 from the cell at bit left + 1 to the cell (i, 0), +1 after it up to the cell at bit right. The
+           distance of the cell at bit left is lower by 1 than the one of the cell before it or equal to it (lower by 1 at bit 0,
+           where the cell before it is taken to have a distance one higher); the one of the cell at bit right + 1 is higher by 1
+           than the one of the cell at bit right or equal to it */
+        const bool has_after = right + 1 < bits_per_word;
+        const word_t changed = bits(left, has_after ? right + 1 : right);
+        row.dh_pos &= ~changed;
+        row.dh_neg &= ~changed;
+        if (right > start_bit) row.dh_pos |= bits(start_bit + 1, right);
+        if (left < start_bit) row.dh_neg |= bits(left + 1, start_bit);
+        if (left == 0 || int32_t(dist) + (start_bit - left) < before) row.dh_neg |= word_t(1) << left;
+        if (has_after && after > int32_t(dist) + (right - start_bit)) row.dh_pos |= word_t(1) << (right + 1);
+        if (diag_bit <= right) row.diag_distance = pos_t(dist + i);
 
-            if (vals[b] <= _k_max) {
-                row.last_active_bit = word_t(1) << b;
-                return true;
-            }
-        }
-
-        return false;
+        // the rightmost cell of the band with a distance <= _k_max: the one before the alignment is added, or a lowered cell
+        const uint16_t last_lowered = std::min<uint16_t>({right, uint16_t(start_bit + _k_max - dist), uint16_t(diag_bit + _band_right)});
+        if (!is_active || !(row.last_active_bit >> last_lowered)) row.last_active_bit = word_t(1) << last_lowered;
     }
 
     // ############################# QUERY METHODS #############################
@@ -437,16 +445,16 @@ public:
 };
 
 // the largest number of errors of an edit-distance matrix with rows of 64, 128, 256, 512, 1024 and 2048 bits
-static constexpr int64_t edit_distance_max_errors_64 = edit_distance_matrix<uint64_t>::max_supported_errors;
-static constexpr int64_t edit_distance_max_errors_128 = edit_distance_matrix<uint128_t>::max_supported_errors;
-static constexpr int64_t edit_distance_max_errors_256 = edit_distance_matrix<wide_word<256>>::max_supported_errors;
-static constexpr int64_t edit_distance_max_errors_512 = edit_distance_matrix<wide_word<512>>::max_supported_errors;
-static constexpr int64_t edit_distance_max_errors_1024 = edit_distance_matrix<wide_word<1024>>::max_supported_errors;
-static constexpr int64_t edit_distance_max_errors_2048 = edit_distance_matrix<wide_word<2048>>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors_64 = edit_distance_matrix<uint64_t>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors_128 = edit_distance_matrix<uint128_t>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors_256 = edit_distance_matrix<wide_word<256>>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors_512 = edit_distance_matrix<wide_word<512>>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors_1024 = edit_distance_matrix<wide_word<1024>>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors_2048 = edit_distance_matrix<wide_word<2048>>::max_supported_errors;
 // the largest number of errors of an edit-distance matrix
-static constexpr int64_t edit_distance_max_errors = edit_distance_matrix<wide_word<4096>>::max_supported_errors;
+inline constexpr int64_t edit_distance_max_errors = edit_distance_matrix<wide_word<4096>>::max_supported_errors;
 // the largest length of the input and of the query of a matrix: a row index plus first_col_bits must fit into a pos_t
-static constexpr int64_t edit_distance_max_length = std::numeric_limits<edit_distance_matrix<wide_word<4096>>::pos_t>::max()
+inline constexpr int64_t edit_distance_max_length = std::numeric_limits<edit_distance_matrix<wide_word<4096>>::pos_t>::max()
     - edit_distance_matrix<wide_word<4096>>::first_col_bits;
 
 /**

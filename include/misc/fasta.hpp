@@ -128,6 +128,16 @@ inline std::string reverse_complement(const std::string& s)
     return r;
 }
 
+/**
+ * @brief converts the letters a-z of a string to upper case, as the sequences of a FASTA text are (see
+ *        pfp_rlbwt::fasta_transform); other bytes are unchanged
+ * @param s the string
+ */
+inline void to_upper_case(std::string& s)
+{
+    for (char& c : s) c = (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : c;
+}
+
 /** @brief the result of scan_fasta */
 struct fasta_scan_t : pfp_rlbwt::fasta_scan {
     fasta_sequence_data data; // the names and the start positions of the sequences
@@ -260,18 +270,16 @@ inline void read_fasta_text(const std::string& path, const pfp_rlbwt::fasta_tran
  * @brief computes the length, the symbol frequencies, the sequences and the samples of the text that FASTA files
  *        describe (see pfp_rlbwt::fasta_transform), without writing the text
  * @param in_paths the FASTA files; they are concatenated into one text as in process_fasta
- * @param alphabet the bytes that are kept verbatim; a run of other bytes becomes one @p separator
- * @param separator the byte by which each header line and each masked run are replaced
- * @param to_upper whether to upper-case a body byte before looking it up in @p alphabet
+ * @param separator the byte by which each header line and each run of bytes outside fasta_default_alphabet are replaced
+ * @param to_upper whether to upper-case a body byte
  * @param num_threads the maximum number of threads to use
  * @param progress if not nullptr, counts the bytes scanned
  * @return the result of the scan (see fasta_scan_t); the samples are only computed for a single file
  */
-inline fasta_scan_t scan_fasta(const std::vector<std::string>& in_paths,
-    const std::string& alphabet = std::string(fasta_default_alphabet), char separator = fasta_separator_symbol,
+inline fasta_scan_t scan_fasta(const std::vector<std::string>& in_paths, char separator = fasta_separator_symbol,
     bool to_upper = true, uint64_t num_threads = omp_get_max_threads(), phase_progress* progress = nullptr)
 {
-    const pfp_rlbwt::fasta_transform transform(alphabet, (uint8_t) separator, to_upper);
+    const pfp_rlbwt::fasta_transform transform(std::string(fasta_default_alphabet), (uint8_t) separator, to_upper);
     fasta_scan_t result;
     // [0..num_seq-1] seq_starts[i] = position in the text directly after the separator of the header of sequence i
     std::vector<uint64_t> seq_starts;
@@ -319,24 +327,6 @@ inline uint64_t read_fasta_into(const std::vector<std::string>& in_paths, uint8_
     }
 
     return written;
-}
-
-/**
- * @brief writes the text that FASTA files describe (see pfp_rlbwt::fasta_transform) to a buffer; the result is the
- *        text process_fasta writes to a file
- * @param in_paths the FASTA files; they are concatenated into one text
- * @param dst the buffer; its size has to be at least the text size computed by scan_fasta for the same files
- * @param alphabet the bytes that are kept verbatim; a run of other bytes becomes one @p separator
- * @param separator the byte by which each header line and each masked run are replaced
- * @param to_upper whether to upper-case a body byte before looking it up in @p alphabet
- * @param num_threads the maximum number of threads to use
- * @return the number of symbols written
- */
-inline uint64_t read_fasta_into(const std::vector<std::string>& in_paths, uint8_t* dst,
-    const std::string& alphabet = std::string(fasta_default_alphabet), char separator = fasta_separator_symbol,
-    bool to_upper = true, uint64_t num_threads = omp_get_max_threads())
-{
-    return read_fasta_into(in_paths, dst, pfp_rlbwt::fasta_transform(alphabet, (uint8_t) separator, to_upper), num_threads);
 }
 
 /**

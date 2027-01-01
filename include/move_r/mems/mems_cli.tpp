@@ -141,7 +141,7 @@ inline void run_mems_queries(const index_t& index, const document_structures& do
     for (uint64_t t = 0; t < threads; t++) states.push_back({ .doc_query = document_query(docs) });
 
     pattern_processing_t processing { .threads = threads, .num_interleaved = run.num_interleaved,
-        .reverse_complements = run.options.reverse_complements,
+        .reverse_complements = run.options.reverse_complements, .upper_case = index.seq_data().has_sequences(),
         .outputs = { run.output_file.is_open() ? &run.output_file : nullptr } };
 
     const pattern_totals_t totals = process_patterns(reader, processing,

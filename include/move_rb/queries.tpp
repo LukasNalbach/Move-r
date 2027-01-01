@@ -77,19 +77,18 @@ inline uint64_t move_rb<support>::input_interval_near(uint64_t i, uint64_t x) co
 
 template <move_r_support support>
 template <query_support_t query_support, typename sym_t>
-auto move_rb<support>::context_of(move_r_pattern_view<sym_t> P, bool& occurs) const
-    -> search_context_t<query_support>
+auto move_rb<support>::context_of(move_r_pattern_view<sym_t> P) const
+    -> std::tuple<search_context_t<query_support>, bool>
 {
     auto ctx = empty_context<query_support>();
-    occurs = true;
 
     for (uint64_t i = P.size(); i > 0; i--) {
         auto [next, ok] = ctx.template extend<ctx_primary_dir>(P[i - 1]);
-        if (!ok) { occurs = false; return ctx; }
+        if (!ok) return { std::move(ctx), false };
         ctx = std::move(next);
     }
 
-    return ctx;
+    return { std::move(ctx), true };
 }
 
 template <move_r_support support>

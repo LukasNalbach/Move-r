@@ -48,7 +48,8 @@
 #include <move_r/mems/mems.hpp>
 #include <move_rb/apm/query.hpp>
 #include <move_rb/apm/query_cli.hpp>
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/label_band.hpp>
+#include <move_rb/apm/model/plan.hpp>
 #include <misc/fasta.hpp>
 #include <ips2ra.hpp>
 #include "test-references.hpp"
@@ -80,6 +81,13 @@ inline constexpr uint64_t min_fuzz_input_size = 256;
 // max_balancing_parameter
 inline thread_local std::lognormal_distribution<double> a_distrib(balancing_parameter_log_mean,
     balancing_parameter_log_deviation);
+
+// seeds the generators of the thread for an iteration of run_fuzz, so that the input of the iteration depends only on test_seed()
+inline void seed_iteration(uint64_t iteration)
+{
+    gen.seed(test_seed() + iteration);
+    a_distrib.reset();
+}
 
 /* a byte input has planted copies of a guide (see planted_guide_text) with probability 1 /
    planted_guide_inverse_probability, and then half of its edit queries with an error model are CRISPR-like (see
@@ -132,8 +140,9 @@ inline constexpr uint64_t max_crispr_option_bulges = 2;
 inline constexpr uint64_t malformed_crispr_inverse_probability = 4;
 // the value of -min-score in verify_crispr_options is a multiple of 1 / min_score_steps in (0, 1]
 inline constexpr uint64_t min_score_steps = 100;
-// the largest number of windows of a query with an error model on which apm_cost_band is checked (see verify_cost_band)
-inline constexpr uint64_t cost_band_windows_per_query = 64;
+// the largest number of windows of a query with an error model that are searched with apm_label_band (see
+// verify_label_band)
+inline constexpr uint64_t band_windows_per_query = 64;
 // the number of windows of a query with an error model and the edit distance that are aligned (see verify_alignments)
 inline constexpr uint64_t alignment_windows_per_query = 8;
 
@@ -212,7 +221,6 @@ inline apm_params_t random_apm_params(std::mt19937_64& gen_query)
 {
     return {
         .start_at_part_contexts = gen_query() % 2 == 0,
-        .lower_upper_bounds = gen_query() % 2 == 0,
         .anchored_search = gen_query() % 2 == 0
     };
 }
@@ -452,8 +460,7 @@ void verify_context_tables(
         ASSERT_TRUE(occurs) << "a substring of the input does not occur in it, " << label;
 
         // the context of P, computed with context_of() (uses the context tables, see move_rb::context_of)
-        bool found = false;
-        auto fast = index.template context_of<COUNT>(P, found);
+        auto [fast, found] = index.template context_of<COUNT>(P);
         ASSERT_TRUE(found) << "context_of() missed a substring of the input, " << label;
         ASSERT_EQ(fast.num_occ(), slow.num_occ()) << "context_of() returned the context of another pattern";
         ASSERT_EQ(fast.pattern_length(), P.size());
@@ -682,8 +689,7 @@ inline void expect_equal_compiled_models(const apm_costs_t& a, const apm_costs_t
     EXPECT_TRUE(a.exact_first() == b.exact_first() && a.exact_last() == b.exact_last()) << what;
     EXPECT_TRUE(a.scores() == b.scores() && a.is_affine() == b.is_affine() && a.opens_at_gap_end() == b.opens_at_gap_end())
         << what;
-    EXPECT_TRUE(a.bounds_costs() == b.bounds_costs() && a.uniform_cost() == b.uniform_cost()
-        && a.prune_slack() == b.prune_slack() && a.prunes() == b.prunes()) << what;
+    EXPECT_TRUE(a.uniform_cost() == b.uniform_cost() && a.has_exact_labels() == b.has_exact_labels()) << what;
     for (uint64_t c = 0; c < num_byte_values; c++) EXPECT_EQ(a.rank(uint8_t(c)), b.rank(uint8_t(c))) << "rank of " << c << ", " << what;
     for (uint64_t j = 0; j < a.num_counters(); j++) EXPECT_EQ(a.counter_bound(j), b.counter_bound(j)) << "counter " << j << ", " << what;
 
@@ -832,22 +838,37 @@ inline void verify_crispr_options(std::mt19937_64& gen)
 }
 
 /**
- * @brief checks the dynamic program over the costs (see apm_cost_band) of the whole pattern, read in a random
- *        direction, on up to cost_band_windows_per_query random windows of the text with a valid alignment: its cost
- *        of a window is at most the reference cost c and, if exact, at least c - apm_costs_t::prune_slack() (without
- *        counters and without a score, which the cheapest alignment of the dynamic program may violate)
+ * @brief checks the dynamic program of the search (see apm_label_band) on up to band_windows_per_query random windows of the text
+ *        with a valid alignment. A window W is searched as the text is: P is split into the parts of the scheme at random positions,
+ *        and a random search of the scheme reads them. Each step continues the strings W[i, j) against which the steps before it
+ *        align their range of P (those that an alignment of P against W can contain); the strings with the same end opposite to
+ *        the direction of the step are continued by one dynamic program, which starts with the shortest one and takes over each
+ *        longer one in its row. The smallest cost after the last step is at most the reference cost of the window, and equal to it
+ *        with exact labels (see apm_costs_t::has_exact_labels). A second band computes its rows up to random rows as the search
+ *        does up to a row with an alignment of the whole part (see apm_edit::extend_by_part): every row that it computes or sets
+ *        after rows that it skips (see apm_label_band::skip_matches) has the labels of the row that the first band computes from
+ *        the row before it, apart from labels that dominate each other
  * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
  * @param costs the compiled model
  * @param T the text
  * @param reference the reference costs of the windows of T (see reference_model_costs)
- * @param exact whether the lower bound is checked
+ * @param scheme the search scheme of the query
  * @param gen random number generator
  * @param what the query, for the failure messages
  */
 template <typename counters_t>
-void verify_cost_band(const apm_costs_t& costs, std::span<const uint8_t> T,
-    const std::vector<std::vector<uint64_t>>& reference, bool exact, std::mt19937_64& gen, const std::string& what)
+void verify_label_band(const apm_costs_t& costs, std::span<const uint8_t> T, const std::vector<std::vector<uint64_t>>& reference,
+    const search_scheme_t& scheme, std::mt19937_64& gen, const std::string& what)
 {
+    using label_t = apm_label_t<counters_t>;
+
+    // the labels of the alignments of the range of P that a search has read against the string W[beg, end) of a window W
+    struct context_t {
+        uint64_t beg, end;
+        std::vector<label_t> labels;
+        uint64_t length() const { return end - beg; }
+    };
+
     std::vector<std::pair<uint64_t, uint64_t>> windows; // the windows (start, length) with a valid alignment
 
     for (uint64_t s = 0; s < reference.size(); s++) {
@@ -857,18 +878,116 @@ void verify_cost_band(const apm_costs_t& costs, std::span<const uint8_t> T,
     }
 
     std::shuffle(windows.begin(), windows.end(), gen);
-    windows.resize(std::min<uint64_t>(windows.size(), cost_band_windows_per_query));
-    apm_cost_band<counters_t> band;
+    windows.resize(std::min<uint64_t>(windows.size(), band_windows_per_query));
+    const uint64_t m = costs.length(), p = scheme.p;
+    const label_t empty = apm_label_band<counters_t>::empty_label(costs);
+    apm_label_band<counters_t> band, skipping; // the band with every row computed, and the one with skipped rows
+    apm_part_operations_t<counters_t> operations;
+    std::vector<uint64_t> bounds; // [0..p] part x is P[bounds[x], bounds[x + 1])
+    std::vector<context_t> contexts, next_contexts; // the strings before and after a step
+    std::vector<uint8_t> symbols; // symbols[i]: the text symbol of row i
+    std::vector<std::span<const label_t>> further; // further[i]: the labels of the string that is taken over in row i
 
     for (auto [s, len] : windows) {
-        const direction_t dir = std::bernoulli_distribution()(gen) ? RIGHT : LEFT;
-        band.init(costs, 0, costs.length(), dir, 0, counters_t {}, counters_t {}, len + 1);
-        for (uint64_t i = 1; i <= len; i++) band.compute_row(i, T[dir == RIGHT ? s + i - 1 : s + len - i]);
-        const uint64_t cost = band.final_cost(len), c = reference[s][len];
-        const std::string where = "the window at " + std::to_string(s) + " of length " + std::to_string(len)
-            + " read to the " + (dir == RIGHT ? "right" : "left") + ", " + what;
-        EXPECT_LE(cost, c) << "apm_cost_band exceeds the cost of " << where;
-        if (exact) { EXPECT_GE(cost + costs.prune_slack(), c) << "apm_cost_band is more than prune_slack below the cost of " << where; }
+        const std::span<const uint8_t> W = T.subspan(s, len);
+        bounds.resize(m - 1);
+        std::iota(bounds.begin(), bounds.end(), 1);
+        std::shuffle(bounds.begin(), bounds.end(), gen);
+        bounds.resize(p - 1);
+        bounds.insert(bounds.end(), {0, m});
+        std::sort(bounds.begin(), bounds.end());
+        const search_t& S = scheme.S[std::uniform_int_distribution<uint64_t>(0, scheme.S.size() - 1)(gen)];
+        const std::vector<direction_t> dirs = apm_step_directions(S);
+        std::string where = "the window at " + std::to_string(s) + " of length " + std::to_string(len) + ", parts";
+        for (uint64_t bound : bounds) where += " " + std::to_string(bound);
+        where += ", search";
+        for (const search_step_t& step : S) where += " " + std::to_string(step.part);
+        where += ", " + what;
+
+        /* returns whether an alignment of P against W can contain an alignment of P[b, e) against W[i, j): the symbols of P before
+           and after the range are aligned against the text symbols before and after the string with at most max_indels() insertions
+           and deletions, and no text symbol is deleted before the first or after the last symbol of P */
+        auto fits_window = [&](uint64_t b, uint64_t e, uint64_t i, uint64_t j) {
+            auto fits = [&](uint64_t num_symbols, uint64_t num_text) {
+                if (num_symbols == 0) return num_text == 0;
+                return std::max(num_symbols, num_text) - std::min(num_symbols, num_text) <= costs.max_indels();
+            };
+
+            return fits(b, i) && fits(m - e, W.size() - j);
+        };
+
+        // the search has read P[range_beg, range_end)
+        uint64_t range_beg = bounds[S[0].part + (dirs[0] == RIGHT ? 0 : 1)], range_end = range_beg;
+        contexts.clear();
+        for (uint64_t i = 0; i <= len; i++) if (fits_window(range_beg, range_end, i, i)) contexts.push_back({i, i, {empty}});
+
+        for (uint64_t x = 0; x < p; x++) {
+            const uint64_t part = S[x].part;
+            const direction_t dir = dirs[x];
+            const apm_part_rank_t rank = x == 0 ? APM_FIRST_PART : APM_LATER_PART;
+            operations.set(costs, bounds[part], bounds[part + 1], dir);
+            band.set_part(costs, operations, rank, costs.max_errors());
+            skipping.set_part(costs, operations, rank, costs.max_errors());
+            range_beg = std::min(range_beg, bounds[part]);
+            range_end = std::max(range_end, bounds[part + 1]);
+            // the strings with the same end opposite to the direction of the step follow each other, the shortest one first
+            auto fixed_end = [&](const context_t& context) { return dir == RIGHT ? context.beg : context.end; };
+
+            std::sort(contexts.begin(), contexts.end(), [&](const context_t& a, const context_t& b) {
+                return fixed_end(a) != fixed_end(b) ? fixed_end(a) < fixed_end(b) : a.length() < b.length();
+            });
+
+            next_contexts.clear();
+
+            for (uint64_t first = 0, last = 0; first < contexts.size(); first = last) {
+                while (last < contexts.size() && fixed_end(contexts[last]) == fixed_end(contexts[first])) last++;
+                const context_t& start = contexts[first];
+                const uint64_t depth = contexts[last - 1].length() - start.length();
+                band.start(start.labels, depth);
+                skipping.start(start.labels, depth);
+                // the rows after row 0: one per text symbol that the step can read after the shortest string
+                const uint64_t num_rows = std::min(band.num_rows() - 1, dir == RIGHT ? len - start.end : start.beg);
+                symbols.resize(num_rows + 1);
+                for (uint64_t i = 1; i <= num_rows; i++) symbols[i] = W[dir == RIGHT ? start.end + i - 1 : start.beg - i];
+                further.assign(num_rows + 1, {});
+                for (uint64_t c = first + 1; c < last; c++) further[contexts[c].length() - start.length()] = contexts[c].labels;
+                for (uint64_t i = 1; i <= num_rows; i++) band.compute_row(i, symbols[i], further[i]);
+                uint64_t num_computed = 0; // the last row that the band with skipped rows has
+
+                for (uint64_t row = 1; row <= num_rows; row++) {
+                    if (row < num_rows && std::bernoulli_distribution()(gen)) continue;
+
+                    while (num_computed < row) {
+                        // the first row after num_computed in which a string is taken over is not skipped
+                        uint64_t skip_end = row + 1;
+                        for (uint64_t y = row; y > num_computed; y--) if (!further[y].empty()) skip_end = y;
+                        const uint64_t next = skipping.skip_matches(num_computed, symbols, skip_end);
+                        ASSERT_LT(next, skip_end) << "apm_label_band skips row " << skip_end << " after row " << num_computed
+                            << " for " << where;
+                        if (next == num_computed) skipping.compute_row(next + 1, symbols[next + 1], further[next + 1]);
+                        num_computed = std::max(next, num_computed + 1);
+                        EXPECT_TRUE(skipping.dominates_row(num_computed, band) && band.dominates_row(num_computed, skipping))
+                            << "apm_label_band has other labels in row " << num_computed << " of step " << x
+                            << " with skipped rows for " << where;
+                    }
+                }
+
+                for (uint64_t i = 0; i <= num_rows; i++) {
+                    const std::span<const label_t> labels = band.final_labels(i);
+                    const uint64_t beg = dir == RIGHT ? start.beg : start.beg - i, end = dir == RIGHT ? start.end + i : start.end;
+                    if (labels.empty() || !fits_window(range_beg, range_end, beg, end)) continue;
+                    next_contexts.push_back({beg, end, std::vector<label_t>(labels.begin(), labels.end())});
+                }
+            }
+
+            contexts.swap(next_contexts);
+        }
+
+        uint64_t cost = apm_forbidden;
+        for (const context_t& context : contexts) for (const label_t& label : context.labels) cost = std::min<uint64_t>(cost, label.cost);
+        const uint64_t c = reference[s][len];
+        EXPECT_LE(cost, c) << "the smallest cost of apm_label_band exceeds the cost of " << where;
+        if (costs.has_exact_labels()) { EXPECT_EQ(cost, c) << "the smallest cost of apm_label_band is not the cost of " << where; }
     }
 }
 
@@ -985,12 +1104,12 @@ inline void verify_alignments(const apm_costs_t& costs, const apm_text_t& text, 
  *        locate_strand, with which move-rb writes its alignments, with the edit distance count_edit_dist,
  *        count_edit_dist_histogram, locate or locate<CIGAR> and locate_strand (see verify_edit_occurrences, or with an
  *        error model: every occurrence is a valid alignment with the reported cost and lies in one sequence, every
- *        valid alignment that starts at p has an occurrence with at most its cost that starts at most
+ *        valid alignment that starts at p has an occurrence in its sequence with at most its cost that starts at most
  *        2 * max_errors() + 1 positions away, and no position is reported twice, or, if no error is possible at the
  *        last symbol of P (see apm_costs_t::exact_last), exactly one occurrence ends at every end of a valid alignment,
  *        with the smallest cost of these alignments, and no other one is reported, else, if none is possible at its
  *        first symbol, the same for the starts; on the reverse strand, the cost of an alignment is that of the read
- *        against the reverse complement of the window, under the rules as given; see also verify_cost_band); the
+ *        against the reverse complement of the window, under the rules as given; see also verify_label_band); the
  *        queries must throw std::invalid_argument if the pattern is too short for the search scheme (see
  *        fits_search_scheme; without an error model only for k > 0, the exact search does not use the scheme), if the
  *        k of the scheme is smaller than the one the error model needs, or if the index has no byte alphabet and the
@@ -1004,17 +1123,22 @@ inline void verify_alignments(const apm_costs_t& costs, const apm_text_t& text, 
  * and a random cost bound in [0, e * max_model_cost], or in [0, e] on a text with more than
  * max_exhaustive_query_input_size symbols (compiling must throw std::invalid_argument iff a rule has symbols for
  * operations that do not allow them or there are too many counters), and k is the largest number of errors of the model
- * (with probability 1 / too_few_errors_inverse_probability less). With probability 1 / score_inverse_probability,
+ * (with probability 1 / too_few_errors_inverse_probability less). With probability 1/2, the cost bound is instead the
+ * cost of the cheapest alignment of the pattern against the window of the text from which the pattern was drawn or, if
+ * this cost exceeds the largest cost bound, that of a random window with a valid alignment. With probability 1 /
+ * score_inverse_probability,
  * eligible Hamming and short edit queries use a random score instead (see random_score, naive_score_t), the edit
  * queries with rules of gap openings in ranges (see random_opening_rules) and with factors of the insertions and the
  * deletions relative to a guide, which only restrict the alignments, or to P, which set their costs. On a text with planted copies of a guide,
  * half of the edit queries with an error model are CRISPR-like queries of the guide instead (see random_crispr_query),
  * whose PAM must be exact (see apm_costs_t::exact_first). The search scheme is drawn for k (see random_search_scheme,
- * verify_search_scheme_text).
+ * verify_search_scheme_text); with probability 1/2, a query with an error model also has a scheme drawn for each smaller
+ * number of errors (see apm_params_t::core_schemes).
  *
  * @param index the index
  * @param text the text of the index
  * @param P the pattern (a CRISPR-like query replaces it)
+ * @param window the window of the text from which P was drawn (see pattern_of_window)
  * @param planted_guide the guide whose copies are planted in the text (see planted_guide_text), or empty
  * @param metric the distance metric
  * @param with_model whether the query has a random error model
@@ -1023,7 +1147,7 @@ inline void verify_alignments(const apm_costs_t& costs, const apm_text_t& text, 
  */
 template <typename idx_t>
 void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<const uint8_t> P,
-    const std::string& planted_guide, distance_metric_t metric, bool with_model, std::mt19937_64& gen_query,
+    text_window_t window, const std::string& planted_guide, distance_metric_t metric, bool with_model, std::mt19937_64& gen_query,
     const std::string& label)
 {
     auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen_query); };
@@ -1057,6 +1181,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
     std::optional<apm_costs_t> costs;
     naive_model_costs model_costs;
     std::optional<naive_score_t> score;
+    std::string model_text; // the options of the model, for the failure messages
     // the largest number of errors of the query (see pattern_symbols_per_query_error)
     const bool exhaustive_allowed = text.T.size() <= max_exhaustive_query_input_size;
     const uint64_t max_k = exhaustive_allowed ? max_query_errors : std::min(max_query_errors, m / pattern_symbols_per_query_error);
@@ -1115,6 +1240,7 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         std::erase_if(symbols, [](char c) { return model_syntax_symbols.find(c) != std::string_view::npos; });
         const random_model_t model = crispr ? crispr->model : random_error_model(symbols, m, gen_query);
         std::vector<std::pair<std::string, std::string>> options = model.options();
+        for (const auto& [option, value] : options) model_text += " " + option + " " + value;
 
         if (!crispr && gen_query() % changed_option_inverse_probability == 0) {
             verify_crispr_options(gen_query);
@@ -1132,9 +1258,9 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
 
         parsed = parse_model_options(options);
         ASSERT_NO_FATAL_FAILURE(verify_parsed_model(parsed, model, m));
-        parsed.cost_dp = apm_cost_dp_t(uniform(0, APM_COST_DP_PRUNE));
         quality = random_quality(m, gen_query);
-        bound = crispr ? crispr->bound : uniform(0, exhaustive_allowed ? max_k * max_model_cost : max_k);
+        const uint64_t max_bound = exhaustive_allowed ? max_k * max_model_cost : max_k;
+        bound = crispr ? crispr->bound : uniform(0, max_bound);
 
         if (!byte_alphabet || model.has_disallowed_symbols() || model.has_too_many_counters()) {
             EXPECT_THROW(apm_costs_t(parsed, pattern, quality, reverse_strand, bound, metric,
@@ -1143,6 +1269,30 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         }
 
         model_costs = naive_model(model, read, quality, bound, metric);
+
+        /* with probability 1/2, the bound is the cost of the cheapest alignment of P against the window from which P was drawn or,
+           if this cost exceeds the largest bound, that of the cheapest valid alignment of a random window that has one */
+        if (!crispr && gen_query() % 2 == 0) {
+            const naive_model_costs widest = naive_model(model, read, quality, max_bound, metric);
+            const std::vector<std::vector<uint64_t>> costs_of_windows = reference_model_costs(read_text, read, widest, metric);
+            const uint64_t pos = read_pos(window.pos, window.length);
+            std::vector<uint64_t> valid_costs; // the cost of the cheapest alignment of each window that has one within bound
+
+            for (const std::vector<uint64_t>& costs_of_window : costs_of_windows) {
+                const uint64_t cost = costs_of_window.empty() ? bound + 1
+                    : *std::min_element(costs_of_window.begin(), costs_of_window.end());
+                if (cost <= bound) valid_costs.push_back(cost);
+            }
+
+            if (pos < costs_of_windows.size() && window.length < costs_of_windows[pos].size()
+                && costs_of_windows[pos][window.length] <= max_bound) {
+                bound = costs_of_windows[pos][window.length];
+            } else if (!valid_costs.empty()) {
+                bound = valid_costs[uniform(0, valid_costs.size() - 1)];
+            }
+
+            model_costs = naive_model(model, read, quality, bound, metric);
+        }
     }
 
     if (with_model) {
@@ -1158,11 +1308,21 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
 
     const search_scheme_t scheme = random_search_scheme(k, gen_query);
     ASSERT_NO_FATAL_FAILURE(verify_search_scheme_text(scheme, gen_query));
+    // the search schemes for fewer errors of a query with an error model (see apm_params_t::core_schemes)
+    std::vector<search_scheme_t> core_schemes;
+    std::vector<const search_scheme_t*> core_scheme_pointers;
+
+    if (with_model && gen_query() % 2 == 0) {
+        for (uint64_t errors = 0; errors < k; errors++) core_schemes.emplace_back(random_search_scheme(errors, gen_query));
+        for (const search_scheme_t& core : core_schemes) core_scheme_pointers.emplace_back(&core);
+        params.core_schemes = core_scheme_pointers;
+    }
+
     const bool throws = (!fits_search_scheme(m, scheme) && (k > 0 || with_model)) || k < required_k
         || (metric == EDIT_DISTANCE && !byte_alphabet);
     const std::string what = std::string(metric == HAMMING_DISTANCE ? "Hamming" : "edit") + " distance, m = "
         + std::to_string(m) + ", k = " + std::to_string(k) + ", p = " + std::to_string(scheme.p)
-        + (with_model ? ", bound " + std::to_string(model_costs.bound) : "")
+        + (with_model ? ", bound " + std::to_string(model_costs.bound) + "," + model_text : "")
         + (reverse_strand ? ", reverse strand" : "") + ", " + label;
 
     // returns the reference costs of the windows of the text from those of the windows of read_text
@@ -1345,9 +1505,10 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
         }
 
         const std::vector<std::vector<uint64_t>> reference = reference_of_windows(read_reference);
-        costs->with_counters([&]<typename counters_t>() {
-            verify_cost_band<counters_t>(*costs, text.T, reference, costs->num_counters() == 0 && !score, gen_query, what);
-        });
+        // with the type of the counters of the search (see apm_edit::select_strings_model)
+        auto verify_band = [&]<typename counters_t>() { verify_label_band<counters_t>(*costs, text.T, reference, scheme, gen_query, what); };
+        if (costs->num_counters() == 0) verify_band.template operator()<apm_no_counters>();
+        else costs->with_counters(verify_band);
         verify_alignments(*costs, text, read, reverse_strand, model_costs, score ? &*score : nullptr, gen_query, what);
         const uint64_t max_shift = 2 * costs->max_errors() + 1;
         const uint64_t none = model_costs.bound + 1;
@@ -1400,8 +1561,13 @@ void verify_apm_query(const idx_t& index, const apm_text_t& text, std::span<cons
                 if (cheapest > model_costs.bound) continue;
                 while (next < occ.size() && occ[next].pos() + max_shift < s) next++;
                 bool covered = false;
-                for (uint64_t x = next; x < occ.size() && occ[x].pos() <= s + max_shift && !covered; x++) covered = occ[x].err() <= cheapest;
-                EXPECT_TRUE(covered) << "the alignment at " << s << " with cost " << cheapest << " has no occurrence at most "
+
+                for (uint64_t x = next; x < occ.size() && occ[x].pos() <= s + max_shift && !covered; x++) {
+                    const uint64_t first = std::min<uint64_t>(occ[x].pos(), s), last = std::max<uint64_t>(occ[x].pos(), s);
+                    covered = occ[x].err() <= cheapest && text.in_one_sequence(first, last - first + 1);
+                }
+
+                EXPECT_TRUE(covered) << "the alignment at " << s << " with cost " << cheapest << " has no occurrence in its sequence at most "
                     << max_shift << " positions away with at most its cost, " << source;
             }
         };
@@ -1463,14 +1629,13 @@ void verify_queries(const move_rb<support>& index, const inp_t& input,
                 const bool with_model = kind == _hamming_model_query || kind == _edit_model_query;
                 const bool whole_text_allowed = !with_model
                     && n * std::min(n, n / index.num_bwt_runs()) <= max_whole_text_pattern_steps;
-                inp_t pattern = random_pattern(input, max_pattern_length,
-                    whole_text_allowed ? whole_text_inverse_probability : 0, symbols, sequence_starts, gen_query);
-                // a pattern of a text with sequences does not contain their separator (like a read of a FASTA file)
-                if (!sequence_starts.empty()) std::erase(pattern, sym_of<inp_t>(fasta_separator_symbol));
+                const text_window_t window = random_window(input, max_pattern_length,
+                    whole_text_allowed ? whole_text_inverse_probability : 0, sequence_starts, gen_query);
+                const inp_t pattern = pattern_of_window(input, window, symbols, gen_query);
                 if (pattern.empty()) continue;
                 const distance_metric_t metric = kind == _hamming_query || kind == _hamming_model_query
                     ? HAMMING_DISTANCE : EDIT_DISTANCE;
-                verify_apm_query(index, text, byte_span(pattern), planted_guide, metric, with_model, gen_query, label);
+                verify_apm_query(index, text, byte_span(pattern), window, planted_guide, metric, with_model, gen_query, label);
             } catch (const std::exception& e) {
                 ADD_FAILURE() << "a query of kind " << kind << " threw: " << e.what() << ", " << label;
             }
@@ -1769,13 +1934,11 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
        fasta_input_t::read_once), else the file is scanned before (see scan_fasta) */
     if (!fasta.path.empty()) {
         params.fasta.separator = uint8_t(fasta_separator_symbol);
-        params.fasta.alphabet = fasta.alphabet;
 
-        if (params.mode == _pfp && gen() % 2 == 0 && std::ranges::all_of(fasta.alphabet,
-                [](char c) { return std::bit_cast<uint8_t>(c) >= pfp_rlbwt::min_symbol; })) {
+        if (params.mode == _pfp && gen() % 2 == 0) {
             params.fasta.read_once = &fasta_scan;
         } else {
-            fasta_scan = scan_fasta({ fasta.path }, fasta.alphabet, fasta_separator_symbol, true, params.num_threads);
+            fasta_scan = scan_fasta({ fasta.path }, fasta_separator_symbol, true, params.num_threads);
             params.fasta.text_len = fasta_scan.text_size;
             params.fasta.byte_freqs = fasta_scan.freq.data();
             params.fasta.index_samples = fasta_scan.samples.data();
@@ -1851,7 +2014,7 @@ void build_and_verify_move_rb(uint64_t min_n, uint64_t max_n)
         // the cache stores the length and the sequences of the text of a FASTA file
         if (!fasta.path.empty()) {
             params.fasta = fasta_input_t { .text_len = fasta_scan.text_size, .separator = uint8_t(fasta_separator_symbol),
-                .alphabet = fasta.alphabet, .sequences = &fasta_scan.data };
+                .sequences = &fasta_scan.data };
         }
 
         idx_t from_cache = make();

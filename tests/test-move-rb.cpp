@@ -42,7 +42,7 @@ inline constexpr uint64_t num_input_types = 5;
 // every support and input type in turn (see cycle_profiles)
 TEST(test_move_rb, index)
 {
-    run_fuzz("move-rb", { { "index", [](uint64_t i) { cycle_profiles(i); }, true } }, fuzz_iterations(),
+    run_fuzz("move-rb", { { "index", [](uint64_t i) { seed_iteration(i); cycle_profiles(i); }, true } }, fuzz_iterations(),
         &max_input_size, min_fuzz_input_size);
 }
 

@@ -307,9 +307,11 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
     // true <=> the index supports locating all occurrences of a pattern
     constexpr bool can_locate = move_rb<support>::supports_multiple_locate;
     constexpr std::string_view cannot_locate = "error: this index cannot locate (it was built with -s count)";
+    // true <=> each pattern is converted to upper case (see pattern_processing_t::upper_case)
+    const bool upper_case = index.seq_data().has_sequences();
     const uint64_t space = line.find(' ');
     const std::string command = line.substr(0, space);
-    const std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
+    std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
 
     if (command == "help") {
         std::cout << commands_description() << std::endl;
@@ -323,6 +325,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
             return;
         }
 
+        if (upper_case) to_upper_case(rest);
         auto start = now();
 
         if (command == "count") {
@@ -375,6 +378,7 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
             return;
         }
 
+        if (upper_case) to_upper_case(pattern);
         uint64_t max_errors = 0;
 
         try {
@@ -409,7 +413,6 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
             const distance_metric_t metric = command == "hamming-locate" ? HAMMING_DISTANCE : EDIT_DISTANCE;
             const std::vector<cigar_t<uint8_t>> cigars = index.template locate<CIGAR>(pattern, scheme, metric, occ);
             ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
-            if (metric == EDIT_DISTANCE) filter_edit_distance_occurrences(occ, max_errors);
             const uint64_t num_printed = max_printed == 0 ? occ.size() : std::min<uint64_t>(occ.size(), max_printed);
             print_answer_count(occ.size(), start);
             std::cout << (occ.empty() ? "" : ":") << std::endl;

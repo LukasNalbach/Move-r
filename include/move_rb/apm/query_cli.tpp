@@ -43,8 +43,7 @@ inline void print_apm_search_options(help_printer& h, bool locate)
         + std::to_string(max_edit_errors) + "; an alignment does not start or end with a deletion; a pattern whose error "
         "model allows no insertion and no deletion (e.g. with -score <file> without factors of insertions and "
         "deletions) is searched as with hamming" + (locate ? ""
-        : "; counts the occurrences that locate finds before it filters them by their positions (without an error "
-        "model)"));
+        : "; counts the occurrences that locate reports (without an error model)"));
     std::string tables;
 
     for (const search_scheme_family_t& family : search_scheme_families) {
@@ -117,8 +116,7 @@ inline void print_apm_model_options(help_printer& h, bool locate)
         "quality line of the FASTQ record (the character Q + 33), unless a rule of -cost applies to it");
     h.option("-tau <cost>", "auto | integer >= 1 (default: auto)", "a substitution with a lower cost is not counted "
         "as an error in the search scheme, but its cost is added to the cost of the alignment\n"
-        "auto: chosen per pattern such that the error-free part of a search has, on average, as many positions as "
-        "possible at which every other text symbol counts as an error");
+        "auto: chosen per pattern such that the searches are expected to extend as few strings as possible");
 
     h.text(std::string("<ops>: comma-separated list of s (substitution), i (insertion: a pattern symbol absent from the "
         "text), d (deletion: a text symbol absent from the pattern), oi (opening a gap of insertions), od (opening a gap of "
@@ -414,7 +412,18 @@ inline apm_params_t query_params(const apm_query_cli_t& apm, const index_t& inde
         costs.compile(model, pattern, qual, reverse, uint16_t(bound), metric, index.forward_index().map_int());
     }
 
+    costs.set_text(index);
+    costs.choose_tau(index, [&](uint64_t errors) -> const search_scheme_t& { return scheme_for_errors(apm, errors); });
     params.costs = &costs;
+    // the schemes for fewer errors, for the ranges of the counters (see apm_params_t::core_schemes)
+    static thread_local std::vector<const search_scheme_t*> core_schemes;
+    core_schemes.clear();
+
+    if (apm.schemes->by_errors && costs.num_counters() > 0) {
+        for (uint64_t errors = 0; errors < costs.max_errors(); errors++) core_schemes.emplace_back(&scheme_for_errors(apm, errors));
+    }
+
+    params.core_schemes = core_schemes;
     return params;
 }
 
@@ -510,7 +519,7 @@ inline void run_apm_count_queries(const index_t& index, apm_query_cli_t& apm, co
 
     std::vector<thread_state_t> states(threads);
     enum output_t : uint64_t { occurrences_out, hist_out }; // the order of processing.outputs
-    pattern_processing_t processing { .threads = threads, .outputs = {
+    pattern_processing_t processing { .threads = threads, .upper_case = index.seq_data().has_sequences(), .outputs = {
         run.output_file.is_open() ? &run.output_file : nullptr,
         write_hist ? &apm.hist_file : nullptr }, .prefix = apm.pattern_prefix, .suffix = apm.pattern_suffix,
         .required_length = apm.apm_model.score.guide_offset ? apm_score_tables::guide_length : 0 };
@@ -626,11 +635,7 @@ inline void locate_strand(const apm_query_cli_t& apm, const index_t& index, cons
             for (const cigar_t<uint8_t>& cigar : strand.cigars) strand.scores.push_back(float(costs->score_of(cigar)));
         }
 
-        // the edit-distance occurrences of an error model are already sorted and selected (see apm_params_t)
-        if (costs != nullptr && metric == EDIT_DISTANCE) return;
         ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
-        // with the Hamming distance, every position has one alignment, so no occurrence is redundant
-        if (metric == EDIT_DISTANCE) filter_edit_distance_occurrences<cm>(occ, errors);
     };
 
     if (apm.bestmap) locate_best<cm>(apm.max_errors, apm.bestmap_strata, strand.occurrences, locate_with_bound);
@@ -649,7 +654,6 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     const bool write_strings = apm.strings_file.is_open();
     // true <=> the patterns are reads whose occurrences are written as alignments
     const bool write_alignments = write_sam || write_bam || write_paf || write_bed || write_strings;
-    apm.apm_model.writes_occurrences = write_alignments || run.output_file.is_open();
     const uint64_t threads = run.options.threads;
     const fasta_sequence_data& sequences = index.seq_data();
     const document_map* documents = run.documents;
@@ -689,7 +693,7 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     if (write_bam) for (thread_state_t& st : states) st.bam.emplace(apm.bam_level);
     // the order of processing.outputs
     enum output_t : uint64_t { occurrences_out, sam_out, bam_out, paf_out, bed_out, strings_out };
-    pattern_processing_t processing { .threads = threads, .outputs = {
+    pattern_processing_t processing { .threads = threads, .upper_case = sequences.has_sequences(), .outputs = {
         run.output_file.is_open() ? &run.output_file : nullptr,
         write_sam ? &apm.sam_file : nullptr,
         write_bam ? &apm.bam_file : nullptr,
@@ -779,13 +783,6 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
                     }
 
                     index.locate(pattern, scheme, metric, occ, params);
-
-                    // with an error model, the edit-distance occurrences are already sorted and selected (see apm_params_t)
-                    if (metric == EDIT_DISTANCE && costs == nullptr) {
-                        ips2ra::sort(occ.begin(), occ.end(), key_of_pos {});
-                        filter_edit_distance_occurrences<>(occ, errors);
-                    }
-
                 };
 
                 if (apm.bestmap) locate_best<>(apm.max_errors, apm.bestmap_strata, occurrences, locate_with_bound);
@@ -812,7 +809,7 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
                     out << '\n';
                     chunk.end_unordered_out();
                 } else if (run.output_file.is_open()) {
-                    if (metric == HAMMING_DISTANCE) ips2ra::sort(occurrences.begin(), occurrences.end(), key_of_pos {});
+                    ips2ra::sort(occurrences.begin(), occurrences.end(), key_of_pos {});
                     string_appender out(chunk.unordered_out(occurrences_out));
                     out << qname << '\t' << occurrences.size();
                     for (const auto& occ : occurrences) out << '\t' << occ.pos() << ':' << occ.len() << ':' << occ.err();

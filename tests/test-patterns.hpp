@@ -49,7 +49,7 @@
 #include <utility>
 #include <vector>
 
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/costs.hpp>
 #include <move_rb/apm/schemes/default_scheme.hpp>
 #include "test-inputs.hpp"
 
@@ -59,10 +59,11 @@
 inline constexpr uint64_t pattern_symbols_per_max_edit = 2;
 
 /**
- * @brief applies k random edits (substitution, insertion or deletion of one symbol) to a pattern, with k drawn from
- *        [0, max_edits] and max_edits drawn from [0, |pattern| / pattern_symbols_per_max_edit]; the inserted and
- *        substituted symbols are drawn from the positions of input or, if symbols is not empty, with probability 1/2
- *        uniformly from symbols
+ * @brief applies k random edits to a pattern, with k drawn from [0, max_edits] and max_edits drawn from
+ *        [0, |pattern| / pattern_symbols_per_max_edit]: the substitution of one symbol, or the insertion or the
+ *        deletion of a few consecutive symbols (a log-uniform number of at most the number of bits of |pattern|); the
+ *        inserted and substituted symbols are consecutive symbols of input or, if symbols is not empty, with
+ *        probability 1/2 drawn uniformly from symbols
  * @tparam inp_t container of the pattern and of the input (e.g. std::string or std::vector<int32_t>)
  * @tparam gen_t random number generator type
  * @param pattern the pattern, edited in place (a non-empty pattern remains non-empty)
@@ -80,16 +81,25 @@ inline void apply_random_edits(inp_t& pattern, const inp_t& input, gen_t& gen,
     uint64_t num_edits = std::uniform_int_distribution<uint64_t>(0, max_edits)(gen);
 
     for (uint64_t k = 0; k < num_edits; k++) {
-        uint64_t pos = std::uniform_int_distribution<uint64_t>(0, pattern.size() - 1)(gen);
-        typename inp_t::value_type sym = symbols.empty() || std::bernoulli_distribution()(gen)
-            ? input[std::uniform_int_distribution<uint64_t>(0, input_size - 1)(gen)]
-            : symbols[std::uniform_int_distribution<uint64_t>(0, symbols.size() - 1)(gen)];
+        auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+        const uint64_t pos = uniform(0, pattern.size() - 1);
+        // the number of symbols of an insertion or a deletion
+        const uint64_t length = random_log_uniform_size(1, std::bit_width(pattern.size()), gen);
+        const bool from_input = symbols.empty() || std::bernoulli_distribution()(gen);
+        const uint64_t source = uniform(0, input_size - 1);
+        // returns the x-th symbol of the edit
+        auto symbol = [&](uint64_t x) { return from_input ? input[(source + x) % input_size] : symbols[uniform(0, symbols.size() - 1)]; };
         // 0: deletion, 1: insertion, 2: substitution (also if the deletion or insertion is not possible)
-        uint64_t edit_type = gen() % 3;
+        const uint64_t edit_type = gen() % 3;
 
-        if (edit_type == 0 && pattern.size() > 1)               pattern.erase(pattern.begin() + pos);
-        else if (edit_type == 1 && pattern.size() < input_size) pattern.insert(pattern.begin() + pos, sym);
-        else                                                    pattern[pos] = sym;
+        if (edit_type == 0 && pattern.size() > 1) {
+            const uint64_t end = std::min<uint64_t>(pos + std::min<uint64_t>(length, pattern.size() - 1), pattern.size());
+            pattern.erase(pattern.begin() + pos, pattern.begin() + end);
+        } else if (edit_type == 1 && pattern.size() + length <= input_size) {
+            for (uint64_t x = 0; x < length; x++) pattern.insert(pattern.begin() + pos + x, symbol(x));
+        } else {
+            pattern[pos] = symbol(0);
+        }
     }
 }
 
@@ -173,28 +183,30 @@ inline std::vector<typename inp_t::value_type> edit_symbols(const inp_t& text)
     return symbols;
 }
 
+// a substring of a text: text[pos, pos + length)
+struct text_window_t {
+    uint64_t pos = 0;
+    uint64_t length = 0;
+};
+
 /**
- * @brief returns a random pattern drawn from a text: a substring of a log-uniform length in [1, max_length] (with
- *        probability 1 / whole_text_inverse_probability, the text length minus a log-uniform number in [0, max_length -
- *        1]) at a random place (see pattern_place_t, each with the same probability; a substring at the start or at
- *        the end of a non-empty sequence lies in that sequence), with random edits (see apply_random_edits) with
- *        probability 1/2; with probability 1 / absent_symbol_inverse_probability, a random symbol of the pattern is
- *        replaced by the last of symbols
- * @tparam inp_t container of the text and of the pattern
+ * @brief returns a random substring of a text: one of a log-uniform length in [1, max_length] (with probability 1 /
+ *        whole_text_inverse_probability, the text length minus a log-uniform number in [0, max_length - 1]) at a random
+ *        place (see pattern_place_t, each with the same probability; a substring at the start or at the end of a
+ *        non-empty sequence lies in that sequence)
+ * @tparam inp_t container of the text
  * @tparam gen_t random number generator type
  * @param text the text (|text| >= 1)
  * @param max_length the largest length of a substring, and the largest difference of the lengths of the text and of a
  *        substring that is drawn as nearly the whole text
  * @param whole_text_inverse_probability see above (0: no substring is drawn as nearly the whole text)
- * @param symbols the symbols an edit draws from with probability 1/2 (see apply_random_edits); the last one does not
- *        occur in the text (see edit_symbols)
  * @param sequence_starts the starting positions of the sequences of the text in increasing order (empty: the text is
  *        one sequence)
  * @param gen random number generator
  */
 template <typename inp_t, typename gen_t>
-inline inp_t random_pattern(const inp_t& text, uint64_t max_length, uint64_t whole_text_inverse_probability,
-    const std::vector<typename inp_t::value_type>& symbols, const std::vector<uint64_t>& sequence_starts, gen_t& gen)
+inline text_window_t random_window(const inp_t& text, uint64_t max_length, uint64_t whole_text_inverse_probability,
+    const std::vector<uint64_t>& sequence_starts, gen_t& gen)
 {
     auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
     const uint64_t n = text.size();
@@ -203,7 +215,7 @@ inline inp_t random_pattern(const inp_t& text, uint64_t max_length, uint64_t who
     uint64_t m = whole_text ? n + 1 - random_log_uniform_size(1, length_limit, gen)
         : random_log_uniform_size(1, length_limit, gen);
     const pattern_place_t place = pattern_place_t(uniform(0, _num_places - 1));
-    // the sequence [beg, end) of a pattern at the start or at the end of a sequence
+    // the sequence [beg, end) of a substring at the start or at the end of a sequence
     uint64_t beg = 0;
     uint64_t end = n;
 
@@ -214,20 +226,44 @@ inline inp_t random_pattern(const inp_t& text, uint64_t max_length, uint64_t who
         if (end > beg) m = std::min(m, end - beg);
     }
 
-    uint64_t pos = 0;
-
     switch (place) {
-        case _place_random: pos = uniform(0, n - m); break;
-        case _place_text_start: pos = 0; break;
-        case _place_text_end: pos = n - m; break;
-        case _place_sequence_start: pos = std::min(beg, n - m); break;
-        default: pos = std::min(std::max(end, m) - m, n - m); break;
+        case _place_random: return {uniform(0, n - m), m};
+        case _place_text_start: return {0, m};
+        case _place_text_end: return {n - m, m};
+        case _place_sequence_start: return {std::min(beg, n - m), m};
+        default: return {std::min(std::max(end, m) - m, n - m), m};
     }
+}
 
-    inp_t pattern(text.begin() + pos, text.begin() + pos + m);
+/**
+ * @brief returns a pattern drawn from a substring of a text: the substring with random edits (see apply_random_edits) with
+ *        probability 1/2; with probability 1 / absent_symbol_inverse_probability, a random symbol of the pattern is
+ *        replaced by the last of symbols
+ * @tparam inp_t container of the text and of the pattern
+ * @tparam gen_t random number generator type
+ * @param text the text
+ * @param window the substring
+ * @param symbols the symbols an edit draws from with probability 1/2 (see apply_random_edits); the last one does not
+ *        occur in the text (see edit_symbols)
+ * @param gen random number generator
+ */
+template <typename inp_t, typename gen_t>
+inline inp_t pattern_of_window(const inp_t& text, text_window_t window, const std::vector<typename inp_t::value_type>& symbols,
+    gen_t& gen)
+{
+    auto uniform = [&](uint64_t min, uint64_t max) { return std::uniform_int_distribution<uint64_t>(min, max)(gen); };
+    inp_t pattern(text.begin() + window.pos, text.begin() + window.pos + window.length);
     if (std::bernoulli_distribution()(gen)) apply_random_edits(pattern, text, gen, symbols);
     if (!symbols.empty() && gen() % absent_symbol_inverse_probability == 0) pattern[uniform(0, pattern.size() - 1)] = symbols.back();
     return pattern;
+}
+
+// returns a random pattern drawn from a text: pattern_of_window of a random substring (see random_window)
+template <typename inp_t, typename gen_t>
+inline inp_t random_pattern(const inp_t& text, uint64_t max_length, uint64_t whole_text_inverse_probability,
+    const std::vector<typename inp_t::value_type>& symbols, const std::vector<uint64_t>& sequence_starts, gen_t& gen)
+{
+    return pattern_of_window(text, random_window(text, max_length, whole_text_inverse_probability, sequence_starts, gen), symbols, gen);
 }
 
 /**
@@ -265,12 +301,16 @@ inline std::string search_scheme_text(const search_scheme_t& scheme)
     std::string text = "p=" + std::to_string(scheme.p) + " k=" + std::to_string(scheme.k) + "\n";
 
     for (const search_t& S : scheme.S) {
-        for (uint16_t search_step_t::* field : { &search_step_t::part, &search_step_t::k_min, &search_step_t::k_max }) {
+        // adds the values of a field of the steps
+        auto add = [&](auto field) {
             text += "{";
             for (uint64_t j = 0; j < S.size(); j++) text += (j == 0 ? "" : ",") + std::to_string(S[j].*field);
             text += "} ";
-        }
+        };
 
+        add(&search_step_t::part);
+        add(&search_step_t::k_min);
+        add(&search_step_t::k_max);
         text += "\n";
     }
 
@@ -445,7 +485,7 @@ inline search_scheme_t random_complete_scheme(uint64_t k, gen_t& gen)
         scheme.S.push_back(std::move(S));
     });
 
-    return scheme;
+    return with_edit_lower_bounds(std::move(scheme));
 }
 
 /**
@@ -498,7 +538,7 @@ inline search_scheme_t randomly_changed_scheme(search_scheme_t scheme, gen_t& ge
 
     switch (change_t(uniform(0, num_changes - 1))) {
         case permuted_parts: {
-            std::vector<uint16_t> parts;
+            std::vector<uint32_t> parts;
             for (const search_step_t& s : S) parts.push_back(s.part);
             std::shuffle(parts.begin(), parts.end(), gen);
             for (uint64_t j = 0; j < S.size(); j++) S[j].part = parts[j];
@@ -541,6 +581,9 @@ inline constexpr uint64_t max_scored_gaps = 3;
 inline constexpr uint64_t model_flag_inverse_probability = 4;
 // a cost rule has symbols for operations that do not allow them with probability 1 / invalid_symbols_inverse_probability
 inline constexpr uint64_t invalid_symbols_inverse_probability = 16;
+// the cost rules and the counters of a random error model hold at all positions and for all symbols with probability
+// 1 / plain_rules_inverse_probability
+inline constexpr uint64_t plain_rules_inverse_probability = 4;
 /* a random error model has a cost rule and a counter of gap openings in a range of positions with probability
    1 / opening_rule_inverse_probability each (see random_opening_rules) */
 inline constexpr uint64_t opening_rule_inverse_probability = 2;
@@ -764,6 +807,7 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
     const uint64_t all_ops = APM_SUB | APM_INS | APM_DEL | APM_OPEN;
     random_model_t model;
     const bool many_counters = gen() % many_counters_inverse_probability == 0;
+    const bool plain_rules = gen() % plain_rules_inverse_probability == 0;
     const uint64_t max_counter = many_counters ? uniform(1, apm_max_counter_bound) >> uniform(0, 15) : max_model_counter;
 
     for (uint64_t kind = 0; kind < model_rule_t::_num_kinds; kind++) {
@@ -791,7 +835,9 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
                 rule.value = uniform(0, max_counter);
             }
 
-            if (rule.kind != model_rule_t::_class) {
+            if (rule.kind != model_rule_t::_class && plain_rules) {
+                rule.range = {};
+            } else if (rule.kind != model_rule_t::_class) {
                 const bool any_symbols = gen() % invalid_symbols_inverse_probability == 0;
                 if (any_symbols || !(rule.ops & (APM_DEL | APM_OPEN_DEL))) rule.from = random_symbol_set(symbols, true, gen);
                 if (any_symbols || !(rule.ops & (APM_INS | APM_OPEN_INS))) rule.to = random_symbol_set(symbols, true, gen);
@@ -804,7 +850,11 @@ inline random_model_t random_error_model(const std::string& symbols, uint64_t m,
         }
     }
 
-    for (model_rule_t& rule : random_opening_rules(m, gen)) model.rules.push_back(std::move(rule));
+    for (model_rule_t& rule : random_opening_rules(m, gen)) {
+        if (plain_rules) rule.range = {};
+        model.rules.push_back(std::move(rule));
+    }
+
     std::shuffle(model.rules.begin(), model.rules.end(), gen);
     model.iupac = gen() % model_flag_inverse_probability == 0;
     model.quality = gen() % model_flag_inverse_probability == 0;

@@ -139,7 +139,7 @@ void run_queries(const move_r<support>& index)
 
     std::vector<thread_state_t> states(cli.options.threads);
     enum output_t : uint64_t { occurrences_out, sam_out, bed_out }; // the order of processing.outputs
-    pattern_processing_t processing { .threads = cli.options.threads, .outputs = {
+    pattern_processing_t processing { .threads = cli.options.threads, .upper_case = sequences.has_sequences(), .outputs = {
         cli.output_file.is_open() ? &cli.output_file : nullptr,
         sam_output ? &cli.exact.sam_file : nullptr,
         bed_output ? &cli.exact.bed_file : nullptr } };
@@ -251,7 +251,8 @@ void run_interactive_queries(const move_r<support>& index)
         return format_number(count) + (count == 1 ? " occurrence" : " occurrences");
     };
 
-    run_interactive(intro, [&](const std::string& pattern, uint64_t max_printed) {
+    run_interactive(intro, [&](std::string pattern, uint64_t max_printed) {
+        if (index.seq_data().has_sequences()) to_upper_case(pattern);
         auto start = now();
 
         if (cli.locate) {

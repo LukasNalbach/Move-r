@@ -33,10 +33,12 @@
 #ifndef MOVE_R_MOVE_RB_APM_QUERY_HPP
 #define MOVE_R_MOVE_RB_APM_QUERY_HPP
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -59,16 +61,22 @@
 #include <move_rb/apm/cigar.hpp>
 
 // bit-field widths of a packed aprx_occ_t: position, length and error count (12 bytes together)
-static constexpr uint32_t aprx_occ_pos_bits = 48; // positions up to 2^48 - 1 (see uint48_t)
-static constexpr uint32_t aprx_occ_len_bits = 32; // lengths up to 2^32 - 1 (an occurrence has at most m + k symbols)
-static constexpr uint32_t aprx_occ_err_bits = 16; // error counts up to 2^16 - 2 (an occurrence has at most k errors)
+inline constexpr uint32_t aprx_occ_pos_bits = 48; // positions up to 2^48 - 1 (see uint48_t)
+inline constexpr uint32_t aprx_occ_len_bits = 32; // lengths up to 2^32 - 1 (an occurrence has at most m + k symbols)
+inline constexpr uint32_t aprx_occ_err_bits = 16; // error counts up to 2^16 - 2 (an occurrence has at most k errors)
 
 // the largest length of an approximate occurrence (see aprx_occ_t)
-static constexpr uint64_t aprx_occ_max_len = (uint64_t(1) << aprx_occ_len_bits) - 1;
+inline constexpr uint64_t aprx_occ_max_len = (uint64_t(1) << aprx_occ_len_bits) - 1;
 
 /* the largest error count of an approximate occurrence, its cost with an error model (see aprx_occ_t); the cost
    2^16 - 1 marks a forbidden operation (see apm_forbidden) */
-static constexpr uint64_t aprx_occ_max_err = (uint64_t(1) << aprx_occ_err_bits) - 2;
+inline constexpr uint64_t aprx_occ_max_err = (uint64_t(1) << aprx_occ_err_bits) - 2;
+
+// the cost of an operation that an error model does not allow
+inline constexpr uint16_t apm_forbidden = std::numeric_limits<uint16_t>::max();
+
+// the largest upper bound of a counter of an error model
+inline constexpr uint64_t apm_max_counter_bound = std::numeric_limits<uint16_t>::max();
 
 /**
  * @brief throws std::invalid_argument if an occurrence can be longer than aprx_occ_max_len
@@ -80,6 +88,38 @@ inline void require_storable_occurrence_length(uint64_t max_len)
     throw std::invalid_argument("the occurrences of a pattern can be " + std::to_string(max_len) + " symbols long "
         "(its length, plus the number of errors with the edit distance); at most " + std::to_string(aprx_occ_max_len)
         + " are supported");
+}
+
+// the largest number of text strings that the searches find for a pattern: each of them has an index in 32 bits, whose largest value marks
+// a missing index (see aprx_occ_t::cig_idx)
+inline constexpr uint64_t apm_max_found_strings = std::numeric_limits<uint32_t>::max();
+
+/**
+ * @brief throws std::length_error if the searches found more than apm_max_found_strings text strings for a pattern
+ * @param num_strings the number of text strings found for a pattern
+ */
+inline void require_storable_string_indices(uint64_t num_strings)
+{
+    if (num_strings <= apm_max_found_strings) return;
+    throw std::length_error("the searches found " + std::to_string(num_strings) + " text strings for a pattern; at most "
+        + std::to_string(apm_max_found_strings) + " are supported");
+}
+
+/**
+ * @brief returns whether a symbol is the separator of the sequences of an index (always false for an index without
+ *        sequences); the searches never extend a context with it, so no symbol of a pattern matches it
+ * @tparam idx_t the index type
+ * @param index the index
+ * @param sym a symbol
+ */
+template <typename idx_t>
+inline bool is_sequence_separator(const idx_t& index, uint64_t sym)
+{
+    if constexpr (requires { index.seq_data(); }) {
+        return index.seq_data().has_sequences() && sym == index.seq_data().separator_sym();
+    } else {
+        return false;
+    }
 }
 
 /**
@@ -149,12 +189,6 @@ static_assert(sizeof(aprx_occ_t<CIGAR>) == sizeof(aprx_occ_t<NO_CIGAR>) + sizeof
 struct key_of_pos {
     template <typename occ_t>
     inline auto operator()(const occ_t& occurrence) const { return occurrence.pos(); }
-};
-
-// key function for radix_sort: returns the position after the last symbol of an occurrence (see aprx_occ_t)
-struct key_of_end {
-    template <typename occ_t>
-    inline auto operator()(const occ_t& occurrence) const { return occurrence.pos() + occurrence.len(); }
 };
 
 /**
@@ -378,67 +412,42 @@ inline std::vector<aprx_occ_t<>> locate_edit_dist(const inp_t& T, const inp_t& P
     return with_edit_distance_word(k, run);
 }
 
-/**
- * @brief removes redundant approximate occurrences in place: an occurrence is removed if the previous kept occurrence
- *        and the next occurrence both have at most as many errors as it and their positions differ by at most 2k + 3
- * @tparam mode whether the occurrences store a CIGAR index (moved along with the kept occurrences)
- * @param Occ the occurrences, sorted by position; filtered in place
- * @param k the maximum number of errors
- */
-template <cigar_mode_t mode = NO_CIGAR>
-inline void filter_edit_distance_occurrences(std::vector<aprx_occ_t<mode>>& Occ, uint64_t k)
-{
-    if (Occ.size() <= 2) return;
-    uint64_t write_idx = 0;
-
-    for (uint64_t read_idx = 0; read_idx < Occ.size(); read_idx++) {
-        auto occ = std::move(Occ[read_idx]);
-
-        // remove the last kept occurrence (mid) while it lies between two occurrences that cover it (prev and occ)
-        while (write_idx >= 2) {
-            const auto& mid = Occ[write_idx - 1];
-            const auto& prev = Occ[write_idx - 2];
-
-            if (occ.pos() - prev.pos() <= 2 * k + 3 &&
-                prev.err() <= mid.err() &&
-                occ.err() <= mid.err()
-            ) {
-                write_idx--;
-            } else {
-                break;
-            }
-        }
-
-        Occ[write_idx++] = std::move(occ);
-    }
-
-    Occ.resize(write_idx);
-}
+// maps each position of a text of one sequence to the end of the sequence (see verify_edit_distance_coverage)
+struct one_sequence_t {
+    uint64_t operator()(uint64_t) const { return std::numeric_limits<uint64_t>::max(); }
+};
 
 /**
- * @brief returns whether every occurrence in occ_all is covered by an occurrence in occ_filtered, i.e. by one with at
- *        most as many errors at most 2k + 1 positions away (so the filtering removed no required occurrence)
- * @param occ_filtered the filtered occurrences, sorted by position
+ * @brief returns whether every occurrence in occ_all is covered by a reported one, i.e. by one in its sequence with at most as many
+ *        errors at most 2k + 1 positions away
+ * @tparam end_fnc_t type of the function end_of_sequence
+ * @param reported the reported occurrences, sorted by position
  * @param occ_all all occurrences, sorted by position
  * @param k the maximum number of errors
+ * @param end_of_sequence end_of_sequence(pos) is the position of the first separator of the sequences from the position
+ *        pos on (the largest position without sequences)
  */
+template <typename end_fnc_t = one_sequence_t>
 inline bool verify_edit_distance_coverage(
-    const std::vector<aprx_occ_t<>>& occ_filtered,
+    const std::vector<aprx_occ_t<>>& reported,
     const std::vector<aprx_occ_t<>>& occ_all,
-    uint64_t k
+    uint64_t k,
+    end_fnc_t end_of_sequence = {}
 ) {
     uint64_t max_dist = 2 * k + 1;
     uint64_t left = 0, right = 0;
 
     for (const auto& o : occ_all) {
-        while (right < occ_filtered.size() && occ_filtered[right].pos() <= o.pos() + max_dist) right++;
-        while (left < right && occ_filtered[left].pos() + max_dist < o.pos()) left++;
+        while (right < reported.size() && reported[right].pos() <= o.pos() + max_dist) right++;
+        while (left < right && reported[left].pos() + max_dist < o.pos()) left++;
         if (left == right) return false;
         bool valid = false;
 
         for (uint64_t i = left; i < right; i++) {
+            const uint64_t first = std::min<uint64_t>(reported[i].pos(), o.pos());
+            const uint64_t last = std::max<uint64_t>(reported[i].pos(), o.pos());
 
-            if (occ_filtered[i].err() <= o.err()) {
+            if (reported[i].err() <= o.err() && last < end_of_sequence(first)) {
                 valid = true;
                 break;
             }
@@ -448,91 +457,6 @@ inline bool verify_edit_distance_coverage(
     }
 
     return true;
-}
-
-/**
- * @brief keeps a subset of the occurrences such that every occurrence has a kept one with at most as many errors at
- *        most max_dist positions away: the error counts are processed in increasing order, and the leftmost occurrence
- *        of the current error count that is not covered yet is covered by keeping the rightmost occurrence at most
- *        max_dist positions after it with at most as many errors
- * @tparam mode whether the occurrences store a CIGAR index (moved along with the kept occurrences)
- * @param Occ the occurrences, sorted by position; filtered in place
- * @param max_dist the maximum distance between an occurrence and a kept occurrence covering it
- */
-template <cigar_mode_t mode = NO_CIGAR>
-inline void select_covering_occurrences(std::vector<aprx_occ_t<mode>>& Occ, uint64_t max_dist)
-{
-    enum : uint8_t { UNCOVERED, COVERED, KEPT };
-    const uint64_t n = Occ.size();
-    uint64_t num_errs = 0; // the largest error count plus one
-    for (const auto& occ : Occ) num_errs = std::max<uint64_t>(num_errs, occ.err() + 1);
-
-    // whether each occurrence is uncovered, covered or kept: [0..n-1] state[i] is the state of Occ[i]
-    std::vector<uint8_t> state(n, UNCOVERED);
-
-    /* the indices in Occ of the occurrences, sorted by error count, then by position: [0..n-1] by_err[x] is the index of
-       the x-th occurrence; the occurrences with e errors are by_err[err_beg[e]..err_beg[e + 1] - 1] */
-    std::vector<uint64_t> err_beg(num_errs + 1, 0);
-    for (const auto& occ : Occ) err_beg[occ.err() + 1]++;
-    for (uint64_t err = 0; err < num_errs; err++) err_beg[err + 1] += err_beg[err];
-    std::vector<uint64_t> err_end = err_beg;
-    no_init_vector<uint64_t> by_err;
-    resize_no_init(by_err, n);
-    for (uint64_t i = 0; i < n; i++) by_err[err_end[Occ[i].err()]++] = i;
-
-    for (uint64_t err = 0; err < num_errs; err++) {
-        // the index of the last occurrence at most max_dist positions after Occ[i] (it only increases, since i does)
-        uint64_t hi = 0;
-
-        for (uint64_t x = err_beg[err]; x < err_beg[err + 1]; x++) {
-            const uint64_t i = by_err[x];
-            if (state[i] != UNCOVERED) continue;
-            hi = std::max(hi, i);
-            while (hi + 1 < n && Occ[hi + 1].pos() <= Occ[i].pos() + max_dist) hi++;
-
-            // keep the last occurrence Occ[j], j in [i..hi], with at most err errors, and mark the occurrences it covers
-            uint64_t j = hi;
-            while (Occ[j].err() > err) j--;
-            state[j] = KEPT;
-
-            for (uint64_t t = j; t-- > 0 && Occ[j].pos() - Occ[t].pos() <= max_dist;) {
-                if (state[t] == UNCOVERED && Occ[t].err() >= Occ[j].err()) state[t] = COVERED;
-            }
-
-            for (uint64_t t = j + 1; t < n && Occ[t].pos() - Occ[j].pos() <= max_dist; t++) {
-                if (state[t] == UNCOVERED && Occ[t].err() >= Occ[j].err()) state[t] = COVERED;
-            }
-        }
-    }
-
-    uint64_t write_idx = 0;
-    for (uint64_t i = 0; i < n; i++) if (state[i] == KEPT) Occ[write_idx++] = std::move(Occ[i]);
-    Occ.resize(write_idx);
-}
-
-/**
- * @brief keeps one occurrence per end (pos + len), one with the fewest errors and the shortest among them, and sorts
- *        the kept occurrences by their positions
- * @tparam mode whether the occurrences store a CIGAR index (moved along with the kept occurrences)
- * @param Occ the occurrences, in any order; filtered in place
- */
-template <cigar_mode_t mode = NO_CIGAR>
-inline void select_cheapest_per_end(std::vector<aprx_occ_t<mode>>& Occ)
-{
-    ips2ra::sort(Occ.begin(), Occ.end(), key_of_end {});
-    uint64_t write_idx = 0;
-
-    for (uint64_t x = 0; x < Occ.size(); x++) {
-        if (write_idx > 0 && key_of_end {}(Occ[write_idx - 1]) == key_of_end {}(Occ[x])) {
-            aprx_occ_t<mode>& kept = Occ[write_idx - 1];
-            if (Occ[x].err() < kept.err() || (Occ[x].err() == kept.err() && Occ[x].len() < kept.len())) kept = Occ[x];
-        } else {
-            Occ[write_idx++] = Occ[x];
-        }
-    }
-
-    Occ.resize(write_idx);
-    ips2ra::sort(Occ.begin(), Occ.end(), key_of_pos {});
 }
 
 /** @brief the distance metric used for approximate pattern matching */
@@ -573,23 +497,23 @@ struct apm_params_t {
     /* the error model compiled for the pattern (see apm_costs_t), or nullptr. Without a model, each error has cost 1,
        and an alignment is valid if it has at most k errors (the k of the search scheme) and does not start or end
        with a deletion. With a model, the k of the search scheme must be at least costs->max_errors(), and each
-       occurrence is reported with its cost as its error count. With edit distance and a model, the occurrences are
-       reported in increasing order of their positions: if no error is possible at the last symbol of P (see
-       apm_costs_t::exact_last), one for every position at which a valid alignment ends, with the smallest cost of
-       these alignments; else if no error is possible at the first symbol of P, one for every position at which a valid
-       alignment starts, with the smallest cost of these alignments; otherwise, for every valid alignment that starts
-       at a position i, an occurrence with at most the same cost that starts at most 2 * costs->max_errors() + 1
-       positions away from i */
+       occurrence is reported with its cost as its error count. With edit distance and a model, the following occurrences
+       are reported: if no error is possible at the last symbol of P (see apm_costs_t::exact_last), one for every position
+       at which a valid alignment ends, with the smallest cost of these alignments; else if no error is possible at the
+       first symbol of P, one for every position at which a valid alignment starts, with the smallest cost of these
+       alignments; otherwise, for every valid alignment that starts at a position i, an occurrence with at most the same
+       cost that starts at most 2 * costs->max_errors() + 1 positions away from i and is not separated from the alignment
+       by a separator of the sequences */
     const apm_costs_t* costs = nullptr;
 
-    /* with an error model: true <=> apm_model_plan lowers the upper bound of each step of a search to the largest
-       number of errors that a valid alignment can have in the parts matched up to this step; false <=> the bounds of
-       the search scheme are used */
-    bool lower_upper_bounds = true;
-
-    /* with an error model: true <=> apm_model_plan runs the anchored search instead of the searches of the scheme if
-       the anchor occurs rarely enough; false <=> the searches of the scheme are run */
+    /* with an error model: true <=> apm_model_plan can first search the anchor, i.e., the longest range of positions of P
+       without possible errors and without free symbols, exactly; false <=> the anchor is not searched first */
     bool anchored_search = true;
+
+    /* with an error model: [j] the search scheme for at most j errors or nullptr, for numbers j of errors below the k of the
+       search scheme of the query (empty: none). With them, apm_model_plan can first search a range of a counter of the
+       model in which fewer errors are possible with the scheme for this number of errors */
+    std::span<const search_scheme_t* const> core_schemes;
 };
 
 // ############################# ALL-BEST MAPPING #############################

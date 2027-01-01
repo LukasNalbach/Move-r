@@ -54,7 +54,7 @@
 
 #include <ips2ra.hpp>
 
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/plan.hpp>
 #include <cli/alignment_output_cli.hpp>
 #include <cli/bam_output_cli.hpp>
 #include <misc/cli_help.hpp>
@@ -418,9 +418,7 @@ void run_apm_count_queries(const index_t& index, apm_query_cli_t& apm, const apm
 // ############################# LOCATE #############################
 
 /**
- * @brief locates the occurrences of a read on one strand (with -sam, -bam, -paf, -bed or -strings), sorts them by position
- *        and, with the edit distance, removes the occurrences that overlap a better one (see
- *        filter_edit_distance_occurrences);
+ * @brief locates the occurrences of a read on one strand (with -sam, -bam, -paf, -bed or -strings) and sorts them by position;
  *        with k > 0 or an error model, std::runtime_error is thrown if the read is too short for the search scheme
  *        (see fits_search_scheme)
  * @tparam cm whether the occurrences have a CIGAR

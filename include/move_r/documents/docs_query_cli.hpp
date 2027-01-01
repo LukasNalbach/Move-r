@@ -72,6 +72,7 @@ struct docs_query_run_t {
     const std::string& path_index_file;
     const std::string& path_patterns_file;
     std::string measurement_name; // the name of the index in the measurement file (algo = docs_<report>_<name>)
+    bool upper_case = false; // true <=> each pattern is converted to upper case (see pattern_processing_t::upper_case)
 };
 
 // ############################# HELP #############################
@@ -182,7 +183,7 @@ void run_docs_queries(const document_structures& docs, uint64_t n, const docs_qu
 
     for (uint64_t t = 0; t < threads; t++) states.push_back({ .query = document_query(docs) });
 
-    pattern_processing_t processing { .threads = threads,
+    pattern_processing_t processing { .threads = threads, .upper_case = run.upper_case,
         .outputs = { run.output_file.is_open() ? &run.output_file : nullptr } };
 
     const pattern_totals_t totals = process_patterns(reader, processing,

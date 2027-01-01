@@ -82,11 +82,10 @@ void print_help(std::ostream& out)
     h.option("<patterns_file>", "", "the file the patterns are written to");
     h.option("<forbidden>", "a string (default: empty)", "the bytes no pattern contains");
     h.group("input");
-    h.option("-fasta <mode>", "on | off (default: off)", "on: the patterns are drawn from the text that the build "
-        "modes index in their FASTA mode (the header lines removed, each run of symbols outside the alphabet of -alphabet "
-        "replaced by one separator symbol) and contain no separator symbol");
+    h.option("-fasta <mode>", "on | off (default: off)", "on: the patterns are drawn from the sequences of a FASTA file "
+        "(converted to upper case); no pattern contains a part of a header line or a symbol outside -alphabet");
     h.option("-alphabet <symbols>", "a string of symbols (default: " + defaults.fasta_alphabet + ")",
-        "with -fasta on: the symbols kept verbatim");
+        "with -fasta on: the symbols that a pattern can contain");
     h.group("what is computed");
     h.option("-seed <seed>", "integer in [0, " + std::to_string(std::numeric_limits<uint32_t>::max()) + "] (default: "
         + std::to_string(defaults.seed) + ")", "the seed of the random number generator (0: a random seed)");

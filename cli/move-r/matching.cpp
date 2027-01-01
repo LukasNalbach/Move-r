@@ -230,7 +230,7 @@ void run_queries(const move_r<support>& index)
 
     std::vector<thread_state_t> states(cli.options.threads);
     pattern_processing_t processing { .threads = cli.options.threads, .num_interleaved = num_interleaved,
-        .reverse_complements = cli.options.reverse_complements,
+        .reverse_complements = cli.options.reverse_complements, .upper_case = index.seq_data().has_sequences(),
         .outputs = { cli.output_file.is_open() ? &cli.output_file : nullptr } };
 
     const pattern_totals_t totals = process_patterns(reader, processing, [&](const pattern_chunk& chunk, uint64_t thread) {

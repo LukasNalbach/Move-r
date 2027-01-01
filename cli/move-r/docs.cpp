@@ -116,7 +116,8 @@ void run_queries()
 
     const docs_query_run_t run { .options = cli.options, .output_file = cli.output_file,
         .path_index_file = cli.path_index_file, .path_patterns_file = cli.path_patterns_file,
-        .measurement_name = "move_r_" + std::string(move_r_support_name(support)) };
+        .measurement_name = "move_r_" + std::string(move_r_support_name(support)),
+        .upper_case = index.seq_data().has_sequences() };
 
     run_docs_queries(docs, index.input_size(), cli.docs, run,
         [&](const std::string& P, auto&& found) {

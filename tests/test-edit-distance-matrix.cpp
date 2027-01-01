@@ -83,40 +83,48 @@ constexpr uint64_t pattern_length_per_error = 3;
 constexpr uint64_t locate_max_pattern_length = 20;
 
 /**
- * @brief returns the edit distance of T and P (full DP matrix)
+ * @brief returns the edit distances of the prefixes of T and P (one row of the full DP matrix at a time)
  * @tparam inp_t contiguous range type of the sequences
  * @param T the first sequence
  * @param P the second sequence
+ * @return [0..|T|] the edit distance of T[0..i-1] and P
  */
 template <std::ranges::contiguous_range inp_t>
-static uint64_t reference_edit_distance(const inp_t& T, const inp_t& P)
+static std::vector<uint64_t> reference_edit_distances(const inp_t& T, const inp_t& P)
 {
     uint64_t n = T.size();
     uint64_t m = P.size();
 
-    // [0..n][0..m] dist[i][j] = edit distance of T[0..i-1] and P[0..j-1]
-    std::vector<std::vector<uint64_t>> dist(n + 1, std::vector<uint64_t>(m + 1));
-
-    for (uint64_t i = 0; i <= n; i++) dist[i][0] = i;
-    for (uint64_t j = 0; j <= m; j++) dist[0][j] = j;
+    // [0..m] prev[j] and cur[j] are the edit distances of T[0..i-2] and of T[0..i-1] to P[0..j-1]
+    std::vector<uint64_t> prev(m + 1), cur(m + 1), result(n + 1);
+    for (uint64_t j = 0; j <= m; j++) prev[j] = j;
+    result[0] = m;
 
     for (uint64_t i = 1; i <= n; i++) {
         auto c1 = T[i - 1];
+        cur[0] = i;
 
         for (uint64_t j = 1; j <= m; j++) {
             auto c2 = P[j - 1];
             uint64_t cost = c1 != c2;
 
-            dist[i][j] = std::min({
-                dist[i - 1][j] + 1,        // delete
-                dist[i][j - 1] + 1,        // insert
-                dist[i - 1][j - 1] + cost  // match / mismatch
+            cur[j] = std::min({
+                prev[j] + 1,        // delete
+                cur[j - 1] + 1,     // insert
+                prev[j - 1] + cost  // match / mismatch
             });
         }
+
+        result[i] = cur[m];
+        std::swap(prev, cur);
     }
 
-    return dist[n][m];
+    return result;
 }
+
+// returns the edit distance of T and P
+template <std::ranges::contiguous_range inp_t>
+static uint64_t reference_edit_distance(const inp_t& T, const inp_t& P) { return reference_edit_distances(T, P).back(); }
 
 /**
  * @brief returns sigma and alph_map, where alph_map[c] is the rank of byte c among the distinct bytes of input
@@ -166,7 +174,7 @@ static inp_t random_substring(const inp_t& input, uint64_t max_length, bool muta
 
 /**
  * @brief checks every cell of the last column of an edit_distance_matrix with value <= k against
- *        reference_edit_distance; the pattern is a mutated substring of input, the text a mutated copy of the pattern
+ *        reference_edit_distances; the pattern is a mutated substring of input, the text a mutated copy of the pattern
  *        or of another substring
  * @tparam word_t the matrix word type (uint64_t, uint128_t or a wide_word)
  * @tparam inp_t sequence type of the input (std::string for char, else std::vector<sym_t>)
@@ -199,13 +207,14 @@ static void verify_edit_distance_matrix(const inp_t& input, gen_t& gen)
     for (int64_t i = 1; i <= n && i < int64_t(M.num_rows()); i++)
         M.compute_row(i, T[i - 1]);
 
+    const std::vector<uint64_t> reference = reference_edit_distances(T, P);
+
     for (int64_t i = 0; i < int64_t(M.num_rows()) && i <= n; i++) {
         if (!M.is_in_final_column(i)) continue;
         uint64_t value = M(i, M.num_cols() - 1);
 
         if (value <= k) {
-            inp_t prefix(T.begin(), T.begin() + i);
-            EXPECT_EQ(value, reference_edit_distance(prefix, P)) << "matrix value at final column, row " << i
+            EXPECT_EQ(value, reference[i]) << "matrix value at final column, row " << i
                 << " (plen=" << m << " tlen=" << n << " sigma=" << sigma << " k=" << k << ")";
         }
     }
@@ -324,20 +333,4 @@ TEST(test_edit_distance_matrix, locate)
     run_fuzz("edit-distance-matrix", { { "locate", [](uint64_t i) {
         for_random_input_type(i, [](auto& input) { verify_locate_edit_dist(input, gen); }); }, true } },
         fuzz_iterations(num_iterations_locate), &max_input_size, min_fuzz_input_size);
-}
-
-// the choice between the searches of a scheme and the anchored search (see apm_runs_anchored_search)
-TEST(test_edit_distance_matrix, anchored_search_rule)
-{
-    // four searches: the smaller one of the two middle values is compared
-    EXPECT_FALSE(apm_runs_anchored_search(100, { 10, 20, 1000, 2000 }, 40, 4, OWN_SYMBOLS));
-    EXPECT_TRUE(apm_runs_anchored_search(10, { 10, 20, 1000, 2000 }, 40, 4, OWN_SYMBOLS));
-    // three searches, with at least and with fewer than apm_short_part_length positions per part
-    EXPECT_FALSE(apm_runs_anchored_search(60, { 10, 100, 1000 }, 30, 3, OWN_SYMBOLS));
-    EXPECT_TRUE(apm_runs_anchored_search(50, { 10, 100, 1000 }, 30, 3, OWN_SYMBOLS));
-    EXPECT_TRUE(apm_runs_anchored_search(200, { 10, 100, 1000 }, 8, 3, OWN_SYMBOLS));
-    EXPECT_FALSE(apm_runs_anchored_search(201, { 10, 100, 1000 }, 8, 3, OWN_SYMBOLS));
-    // with free symbols, the sum is compared
-    EXPECT_TRUE(apm_runs_anchored_search(832, { 10, 100, 1000 }, 30, 3, FREE_SYMBOLS));
-    EXPECT_FALSE(apm_runs_anchored_search(833, { 10, 100, 1000 }, 30, 3, FREE_SYMBOLS));
 }

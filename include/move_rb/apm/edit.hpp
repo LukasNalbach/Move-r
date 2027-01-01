@@ -33,8 +33,10 @@
 #define MOVE_R_MOVE_RB_APM_EDIT_HPP
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -44,8 +46,10 @@
 #include <move_rb/apm/query.hpp>
 #include <misc/sort.hpp>
 #include <misc/utils.hpp>
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/label_band.hpp>
+#include <move_rb/apm/model/plan.hpp>
 #include <move_rb/apm/apm.hpp>
+#include <move_rb/apm/selection.hpp>
 
 // the steps of one search of a search scheme: their parts, error bounds and directions
 class apm_search_steps {
@@ -69,14 +73,14 @@ public:
         for (uint64_t i = 1; i < _dirs.size(); i++) _switches_dir.emplace_back(_dirs[i] != _dirs[i - 1]);
     }
 
-    // returns the lower bound of step i (the minimum number of errors after step i)
-    uint16_t k_min(uint64_t i) const { return _steps[i].k_min; }
+    // returns the lower bound of step i (the minimum number of errors after step i): 0 without search_scheme_t::edit_lower_bounds
+    uint16_t k_min(uint64_t i) const { return _scheme.edit_lower_bounds ? _steps[i].k_min : 0; }
 
     // returns the upper bound of step i (the maximum number of errors after step i)
     uint16_t k_max(uint64_t i) const { return _steps[i].k_max; }
 
     // returns the part of P that step i matches
-    uint16_t part(uint64_t i) const { return _steps[i].part; }
+    uint32_t part(uint64_t i) const { return _steps[i].part; }
 
     // returns the direction of step i
     direction_t dir(uint64_t i) const { return _dirs[i]; }
@@ -86,24 +90,6 @@ public:
 
     // returns whether the part of step i is the first or the last part of P
     bool is_outer_part(uint64_t i) const { return _steps[i].part == 0 || _steps[i].part == _scheme.p - 1; }
-};
-
-/* sort key of a search context: its suffix array interval [beg, end] in T, its occurrence length (see recompute_errors)
-   and its index in the unsorted vector of contexts; the keys are ordered by beg, then by decreasing end (an interval
-   before the intervals nested in it), then by len and idx */
-struct apm_context_order_t {
-    uint64_t beg;
-    uint64_t end;
-    uint64_t len;
-    uint32_t idx;
-
-    inline bool operator<(const apm_context_order_t& other) const
-    {
-        if (beg != other.beg) return beg < other.beg;
-        if (end != other.end) return end > other.end;
-        if (len != other.len) return len < other.len;
-        return idx < other.idx;
-    }
 };
 
 /**
@@ -117,14 +103,10 @@ struct apm_context_order_t {
  *    symbol (see search_part and branch_and_bound). The cells of the last column of the matrix (the final column)
  *    of a path are collected in a cluster_t; the next step continues from the local minima of the final column (see
  *    flush_cluster).
- * 3. Each search context stores its matched text string as pieces (see matched_piece_t); after the search, the error
- *    count and the length of each context are recomputed by aligning P against its string (see recompute_errors). As
- *    with an error model, an alignment does not start or end with a deletion.
- * 4. Each suffix array position is reported once, with the context with the fewest errors that contains it (see
- *    report_contexts). The occurrences that overlap a text end are found separately (see locate_at_text_ends); of an
- *    occurrence found by the search and one found at a text end at the same position, only the one with fewer errors
- *    is reported. An occurrence that ends at a separator of the sequences is found by the search (see
- *    cluster_t::is_local_min).
+ * 3. Each search context stores its matched text string as pieces (see matched_piece_t); after the search, P is aligned against the string
+ *    of each context (see add_strings). As with an error model, an alignment does not start or end with a deletion.
+ * 4. An occurrence that overlaps a reported one with at most as many errors and starts near it is not reported: the strings show for which
+ *    occurrences this is the case, so only the positions of the reported occurrences are computed (see apm_selection).
  *
  * @tparam idx_t the bidirectional index type (move_rb, or a benchmark adapter with the same interface)
  * @tparam query_support LOCATE: the search contexts store the suffix array samples that locate needs; COUNT: they do not
@@ -144,8 +126,8 @@ protected:
     template <query_support_t support>
     using search_context_t = typename base_t::template search_context_t<support>;
 
-    // true <=> both text ends can be decoded with the index (see text_end); false for the benchmark adapters
-    static constexpr bool can_decode_text_ends = requires(const idx_t& i) {
+    // true <=> the suffixes at both text ends can be found with the index (see is_at_text_end); false for the benchmark adapters
+    static constexpr bool can_navigate_text_ends = requires(const idx_t& i) {
         i.backward_index().M_LF();
         i.forward_index().M_LF();
     };
@@ -154,9 +136,6 @@ protected:
     static constexpr uint64_t piece_bits = 8 * uint40_t::width;
     // the largest piece index: the prev of the first piece of a chain, and the last piece of an empty chain
     static constexpr uint64_t no_piece = (uint64_t(1) << piece_bits) - 1;
-
-    // the CIGAR index of an occurrence without a CIGAR
-    static constexpr uint32_t no_cigar = std::numeric_limits<uint32_t>::max();
 
     /* a piece of a matched text string: a copy of P[pos, pos + len) or a single text symbol (a literal); the pieces
        of a string form a chain from its last appended piece back to its first one (see node_t) */
@@ -224,11 +203,13 @@ protected:
         ~piece_ref() { if (idx != no_piece) _piece_owner->dec_ref(idx); }
     };
 
-    // identifies the text string of a context: its suffix array interval [beg, end] in T and its length
+    // identifies the occurrences of a context: the suffix array interval [beg, end] of its text string in T, the position of their first
+    // symbol in the text string and their length
     struct string_key_t {
         uint64_t beg;
         uint64_t end;
-        uint64_t len;
+        uint32_t first;
+        uint32_t len;
 
         bool operator==(const string_key_t&) const = default;
     };
@@ -239,6 +220,7 @@ protected:
         {
             uint64_t h = hash_64(key.beg);
             hash_combine(h, hash_64(key.end));
+            hash_combine(h, hash_64(key.first));
             hash_combine(h, hash_64(key.len));
             return h;
         }
@@ -246,7 +228,8 @@ protected:
 
     /* a search context with its matched text string: the chain of pieces ending at last_piece, together with the
        pending copy P[copy_pos, copy_pos + copy_len) that is not yet a piece (see commit_copy); the lengths and positions
-       fit into 32 bits, since m + k <= aprx_occ_max_len */
+       fit into 32 bits, since m + k <= aprx_occ_max_len. The outer symbols at the ends of the text string are not part
+       of the occurrences of the context, but restrict them to those next to these symbols (see apm_selection) */
     struct node_t {
         search_context_t<query_support> ctx;
         uint32_t len = 0;      // the matched length, in [0, m + k] (during a step, the row in the matrix of the part)
@@ -255,6 +238,8 @@ protected:
         piece_ref last_piece;  // the last piece of the chain
         uint8_t copy_dir : 2;  // the direction in which the pending copy was matched (LEFT or RIGHT)
         uint8_t was_taken : 1; // whether the cell of the node in a cluster_t has been taken (see cluster_t::take_cell)
+        uint16_t outer_left = 0;  // the number of outer symbols at the start of the text string
+        uint16_t outer_right = 0; // the number of outer symbols at its end
 
         node_t() : copy_dir(RIGHT), was_taken(false) {}
         node_t(const search_context_t<query_support>& c) : ctx(c), copy_dir(RIGHT), was_taken(false) {}
@@ -265,46 +250,29 @@ protected:
         void set_taken(bool t) { was_taken = t; }
         uint64_t last_piece_idx() const { return last_piece.idx; }
         void set_last_piece(uint64_t i) { last_piece = piece_ref(i); }
+        // returns the length of the text string without the outer symbols
+        uint64_t occ_len() const { return ctx.pattern_length() - outer_left - outer_right; }
 
         // returns the key of the node in a node_set_t: its suffix array interval in T and its matched length
         string_key_t key() const
         {
             auto [b, e] = ctx.forward_sa_interval();
-            return { b, e, len };
+            return { b, e, 0, len };
+        }
+
+        // returns the key of the node in a labeled_contexts_t
+        string_key_t occ_key() const
+        {
+            auto [b, e] = ctx.forward_sa_interval();
+            return { b, e, outer_left, uint32_t(occ_len()) };
         }
     };
 
     // the contexts found by a search, by their keys (see node_t::key)
     using node_set_t = apm_context_set<node_t, string_key_t, string_key_hash>;
 
-    // a reference to a node, in CIGAR mode with the index of its CIGAR
-    template <cigar_mode_t mode>
-    using context_ref_t = std::conditional_t<mode == CIGAR, std::pair<const node_t*, uint32_t>, const node_t*>;
-
-    /* a range [beg, end] of suffix array positions in T that are reported with the same occurrence length, error
-       count and CIGAR index (see effective_intervals) */
-    struct __attribute__((packed)) occurrence_interval_t {
-        using beg_field = next_bit_field_t<void, aprx_occ_pos_bits>;
-        using end_field = next_bit_field_t<beg_field, aprx_occ_pos_bits>;
-        using len_field = next_bit_field_t<end_field, aprx_occ_len_bits>;
-        using err_field = next_bit_field_t<len_field, aprx_occ_err_bits>;
-
-        // beg, end, len and err (in the layout of GCC bit-fields)
-        packed_bit_fields<bytes_of_bit_fields<err_field>> bits;
-        uint32_t cigar_idx = no_cigar;
-
-        occurrence_interval_t(uint64_t beg, uint64_t end, uint64_t len, uint64_t err, uint32_t cigar_idx)
-            : cigar_idx(cigar_idx)
-        { bits.template assign<beg_field, end_field, len_field, err_field>(beg, end, len, err); }
-
-        uint64_t beg() const { return bits.template get<beg_field>(); }
-        uint64_t end() const { return bits.template get<end_field>(); }
-        uint64_t len() const { return bits.template get<len_field>(); }
-        uint64_t err() const { return bits.template get<err_field>(); }
-    };
-
-    static_assert(sizeof(occurrence_interval_t)
-        == (2 * aprx_occ_pos_bits + aprx_occ_len_bits + aprx_occ_err_bits) / 8 + sizeof(uint32_t));
+    // the text strings of the contexts found by a search, of whose occurrences those that are reported are selected
+    using strings_t = apm_selection<search_context_t<query_support>>;
 
     /* the final column of the matrix of a part on one path: the cells of the rows num_rows() - size() to
        num_rows() - 1, each with the context of its row and its edit distance */
@@ -341,34 +309,34 @@ protected:
 
         /**
          * @brief returns whether the distance of cell i is at most the distances of its neighbours (up to _last_cell); a
-         *        smaller distance in cell i + 1 is ignored if an occurrence of the string of cell i is followed by the
-         *        separator in the direction of the step (the string of cell i + 1 does not contain this occurrence)
-         * @tparam sep_fnc_t type of the function at_separator
+         *        smaller distance in cell i + 1 is ignored if an occurrence of the string of cell i is at the end of a sequence
+         *        in the direction of the step (the string of cell i + 1 does not contain this occurrence)
+         * @tparam end_fnc_t type of the function at_sequence_end
          * @param i the cell
-         * @param at_separator returns whether the string of a node can be extended with the separator in the
-         *        direction of the step (see apm_search_base::extends_with_separator)
+         * @param at_sequence_end returns whether an occurrence of the string of a node is followed in the direction of the step by the
+         *        separator or by the end of the text (see apm_search_base::extends_with_separator and is_at_text_end)
          */
-        template <typename sep_fnc_t>
-        bool is_local_min(uint64_t i, sep_fnc_t& at_separator)
+        template <typename end_fnc_t>
+        bool is_local_min(uint64_t i, end_fnc_t& at_sequence_end)
         {
             if (i != 0 && _dists[i] > _dists[i - 1]) return false;
             if (i == _last_cell || _dists[i] <= _dists[i + 1]) return true;
-            return ends_at_separator(i, at_separator);
+            return ends_at_sequence_end(i, at_sequence_end);
         }
 
         /**
-         * @brief returns whether an occurrence of the string of cell i (i < _last_cell) is followed by the separator in
-         *        the direction of the step; the string of cell i + 1 then does not contain this occurrence
-         * @tparam sep_fnc_t type of the function at_separator
+         * @brief returns whether an occurrence of the string of cell i (i < _last_cell) is at the end of a sequence in the
+         *        direction of the step; the string of cell i + 1 then does not contain this occurrence
+         * @tparam end_fnc_t type of the function at_sequence_end
          * @param i the cell
-         * @param at_separator see is_local_min
+         * @param at_sequence_end see is_local_min
          */
-        template <typename sep_fnc_t>
-        bool ends_at_separator(uint64_t i, sep_fnc_t& at_separator)
+        template <typename end_fnc_t>
+        bool ends_at_sequence_end(uint64_t i, end_fnc_t& at_sequence_end)
         {
             /* the string of cell i + 1 extends the string of cell i; if it has as many occurrences, no occurrence of the
-               string of cell i is followed by the separator */
-            return num_occ(_nodes[i]) > num_occ(_nodes[i + 1]) && at_separator(_nodes[i]);
+               string of cell i is at the end of a sequence */
+            return num_occ(_nodes[i]) > num_occ(_nodes[i + 1]) && at_sequence_end(_nodes[i]);
         }
 
         // returns the number of occurrences of the string of a node
@@ -391,8 +359,8 @@ protected:
 
         // takes (see take_cell) the cells up to _last_cell that are local minima (see is_local_min) with at most _k_max
         // errors and were not taken before, and sets minima to them
-        template <typename sep_fnc_t>
-        void local_minima(std::vector<node_t>& minima, sep_fnc_t& at_separator);
+        template <typename end_fnc_t>
+        void local_minima(std::vector<node_t>& minima, end_fnc_t& at_sequence_end);
 
         /**
          * @brief chooses the cell from which the next step continues in the same direction: the first local minimum
@@ -401,17 +369,16 @@ protected:
          * @param descendants is set to the contexts of the cells after it
          * @param init_dists is set to the first column of the matrix of the next step: the distances of the cell and
          *        of the cells after it, with every local minimum below k_min raised (see the body)
-         * @param at_separator see is_local_min
+         * @param at_sequence_end see is_local_min
          * @return the cell (see take_cell) and true, or false if there is no such cell
          */
-        template <typename sep_fnc_t>
+        template <typename end_fnc_t>
         std::tuple<node_t, bool> choose_center(uint16_t k_min, std::vector<node_t>& descendants,
-            std::vector<uint16_t>& init_dists, sep_fnc_t& at_separator);
+            std::vector<uint16_t>& init_dists, end_fnc_t& at_sequence_end);
     };
 
     // the buffers of one step in search_part and flush_cluster, which are reused in every call for this step
     struct step_buffers_t {
-        std::vector<uint16_t> init_dists; // the first column of the matrix
         cluster_t cluster; // the final column of the current path
         std::vector<node_t> minima; // the local minima from which the next step continues (see cluster_t::local_minima)
         std::vector<node_t> descendants; // the descendants carried to the next step (see cluster_t::choose_center)
@@ -430,77 +397,75 @@ protected:
         node_set_t& result; // the contexts found by the searches
     };
 
-    /* a member of a context in search_model: an alignment against the string of the context extended by the extension
-       ext (see _ext_trie_parent) in the direction of the members of the search (see search_model) */
-    struct model_member_t {
-        uint32_t ext; // the extension
-        uint16_t err; // the error count of the alignment
-        uint16_t cost; // the cost of the alignment
-    };
-
-    // the number of members for which a context allocates memory when its first member is added
-    static constexpr uint64_t min_members_capacity = 4;
-
-    // the number of members from which on the members of a context are found with _member_positions
-    static constexpr uint64_t min_indexed_members = 32;
-
-    // a context reached after a step of a search in search_model, with packed counters of the type counters_t
-    template <typename counters_t>
-    struct model_entry_t {
-        node_t node; // the context; node.ctx.errors() is its smallest error count
-        uint16_t cost; // its smallest cost (see apm_cost_band)
+    // a context reached after a step of a search in search_model, with the labels labels[labels_beg, labels_end) of a
+    // labeled_contexts_t
+    struct labeled_context_t {
+        node_t node; // the context
+        uint64_t labels_beg, labels_end;
         bool covered = false; // true <=> in the next step, the context is continued in the search from a shorter context
-        uint32_t members_id = 0; // the index of the members in the keys of _member_positions, or 0 if they are not in it
-        // empty if the entry represents only the string of the context, else the alignments it represents (node.ctx.errors()
-        // and cost are their smallest error count and cost)
-        std::vector<model_member_t> members;
-        counters_t counters {}; // without members: the packed counters of an alignment with the cost (see apm_cost_band)
-        /* without members: the smallest value of each counter over the alignments of the string (see
-           apm_cost_band::final_min_counters); 0 with members */
-        counters_t min_counters {};
     };
 
-    // a member of the contexts on a path of process_part: its error count and its cost are those of the cell of the path
-    // plus err_offset and cost_offset
-    struct path_member_t {
-        uint32_t ext; // the extension (see model_member_t)
-        uint16_t err_offset;
-        uint16_t cost_offset;
-    };
-
-    // the buffers of process_part, which are reused in every call of a query
+    // the contexts reached after a step of a search in search_model
     template <typename counters_t>
-    struct part_buffers_t {
-        std::vector<node_t> stack; // the stack of the depth-first search
-        // the lists of members of the paths: [0..num_member_lists-1] are in use
-        std::vector<std::vector<path_member_t>> member_lists;
-        uint32_t num_member_lists = 0;
-        // [0..stack.size()-1] stack_member_list[y] is the index of the list of the path of stack[y], or no_list
-        std::vector<uint32_t> stack_member_list;
-        // [0..stack.size()-1] stack_restarted[y] = 1 <=> the matrices were restarted on the path of stack[y]
-        std::vector<uint8_t> stack_restarted;
-        std::vector<model_member_t> cell_members; // the members of a cell that are inserted
-        // without further errors: [0..stack.size()-1] the cost and the counters of the path of stack[y]
-        std::vector<uint16_t> path_costs;
-        std::vector<counters_t> path_counters;
-        std::vector<counters_t> path_min_counters;
-        // [0..num_rows-1] see process_part
-        std::vector<uint32_t> path_ext;
-        std::vector<uint16_t> best_cost;
-        std::vector<uint64_t> best_row;
+    struct labeled_contexts_t {
+        apm_context_set<labeled_context_t, string_key_t, string_key_hash> contexts;
+        std::vector<apm_label_t<counters_t>> labels; // the labels of the contexts
 
-        // appends an empty list to member_lists and returns its index
-        uint32_t add_member_list()
+        // returns the labels of a context
+        std::span<const apm_label_t<counters_t>> labels_of(const labeled_context_t& context) const
+        { return std::span(labels).subspan(context.labels_beg, context.labels_end - context.labels_beg); }
+
+        void clear() { contexts.clear(); labels.clear(); }
+        void swap(labeled_contexts_t& other) { contexts.swap(other.contexts); labels.swap(other.labels); }
+    };
+
+    // the smallest numbers of errors with which an alignment of the whole part of a step replaces one of another text string, so that
+    // it is within the lower bounds of the later steps (see apm_label_band::is_replaced_by_shorter and replaces_shorter)
+    struct min_replacing_errors_t {
+        uint64_t shorter; // of an alignment of a shorter text string, which continues with deletions after the part
+        uint64_t longer; // of an alignment of a longer text string, which continues with insertions after the part
+    };
+
+    // the buffers of the depth-first search of extend_by_part: its stack and the path to the current node
+    template <typename counters_t>
+    struct labeled_path_t {
+        using label_t = apm_label_t<counters_t>;
+
+        // a node on the path with alignments of the whole part that are not inserted yet: an alignment that ends in a later row can
+        // replace them
+        struct pending_t {
+            node_t node;
+            uint64_t row;
+            uint64_t labels_beg; // the labels of the alignments are labels[labels_beg, labels_end)
+            uint64_t labels_end;
+        };
+
+        std::vector<node_t> stack;
+        std::vector<uint8_t> symbols; // symbols[i] is the text symbol of row i
+        std::vector<std::span<const label_t>> further_labels; // further_labels[i]: those of the context of the step continued from row i
+        std::vector<uint64_t> final_rows; // the rows with an alignment of the whole part, in increasing order
+        std::vector<pending_t> pending; // in increasing order of their rows
+        std::vector<label_t> labels; // the labels of the pending nodes
+        // the rows between which rows were skipped (see apm_label_band::skip_matches), as pairs of the last row before them and the
+        // first one after them
+        std::vector<std::pair<uint64_t, uint64_t>> skipped;
+        // at an end of P at which text strings can replace each other (see max_end_shift): the labels of the alignments that are not
+        // discarded on the path, with their rows
+        std::vector<std::pair<uint64_t, label_t>> kept;
+
+        // returns the first one of the consecutively computed rows up to the last computed one
+        uint64_t first_computed() const { return skipped.empty() ? 0 : skipped.back().second; }
+
+        // starts a search with an empty stack
+        void reset()
         {
-            if (num_member_lists == member_lists.size()) member_lists.emplace_back();
-            member_lists[num_member_lists].clear();
-            return num_member_lists++;
+            final_rows.clear();
+            pending.clear();
+            labels.clear();
+            skipped.clear();
+            kept.clear();
         }
     };
-
-    // the contexts reached after a step of a search, by the keys of their text strings (see string_key_t)
-    template <typename counters_t>
-    using string_map_t = gtl::flat_hash_map<string_key_t, model_entry_t<counters_t>, string_key_hash>;
 
     // ############################# DATA MEMBERS #############################
 
@@ -519,101 +484,25 @@ protected:
        (max_errors()) */
     mutable uint64_t _max_diagonal_shift = 0;
 
-    /* the extensions of the members of search_model (see model_member_t), a trie: [0..number of extensions - 1]
-       extension 0 is empty, extension x > 0 is extension _ext_trie_parent[x] followed by the symbol
-       _ext_trie_symbol[x]; _ext_trie_child maps ext_trie_key(parent, symbol) to the extension */
-    mutable std::vector<uint32_t> _ext_trie_parent;
-    mutable std::vector<uint8_t> _ext_trie_symbol;
-    mutable gtl::flat_hash_map<uint64_t, uint32_t> _ext_trie_child;
+    // the suffixes at the end of the text of a sub-index; their positions are computed when they are needed (see is_at_text_end)
+    struct text_end_t {
+        std::vector<uint64_t> positions { 0 }; // positions[i]: the position of the suffix with i symbols (and the terminator) in the SA
+        uint64_t interval = 0; // the index of the input interval of M_LF that contains the last position
+    };
 
-    /* the positions of the members in the lists model_entry_t::members with at least min_indexed_members members of the
-       map that is being filled: maps member_key(members_id, ext) to the position of the member with the extension ext */
-    mutable gtl::flat_hash_map<uint64_t, uint32_t> _member_positions;
-
-    // the number of lists of members in _member_positions
-    mutable uint32_t _num_indexed_lists = 0;
+    mutable std::array<text_end_t, 2> _text_ends; // those of T^R (0) and of T (1)
 
     // ############################# INTERNAL METHODS: TEXT ENDS #############################
 
     /**
-     * @brief returns the last symbols of the text of a sub-index, decoded with LF steps from BWT position 0
-     * @tparam sub_t type of the sub-index
-     * @param sub the sub-index
-     * @param length number of symbols to decode
-     * @return the last length symbols of the text, in text order
+     * @brief returns whether an occurrence of the string of a search context is at the start (dir == LEFT) or at the end (dir == RIGHT)
+     *        of the text, i.e., whether the suffix array interval of the string in T^R resp. T contains the suffix with its length
+     * @param ctx the search context
+     * @param dir the direction
      */
-    template <typename sub_t>
-    static inp_t text_end(const sub_t& sub, uint64_t length);
-
-    /**
-     * @brief returns the windows of the text in which an occurrence with at most k errors can overlap a text end:
-     *        the first and the last min(n, m + k) symbols (of the first and the last sequence), in text order; the
-     *        first window ends before its first separator, the last one starts after its last separator
-     * @param m the length of P
-     * @param k the maximum number of errors
-     * @return the position of the first window in the text, the first window and the last window (it ends at the text
-     *         end)
-     */
-    std::tuple<uint64_t, inp_t, inp_t> text_end_windows(uint64_t m, uint64_t k) const;
-
-    /**
-     * @brief reports the occurrences that overlap a text end (the search can miss them) by aligning P against the
-     *        windows of text_end_windows (as in recompute_errors)
-     * @tparam mode whether a CIGAR is computed for each occurrence
-     * @tparam report_fnc_t type of the report function
-     * @param P the pattern
-     * @param m length of P
-     * @param k maximum number of errors
-     * @param report function called with each occurrence
-     * @param cigars the CIGARs are appended to it (in CIGAR mode)
-     */
-    template <cigar_mode_t mode, typename report_fnc_t>
-    void locate_at_text_ends(const inp_t& P, uint64_t m, uint64_t k, report_fnc_t& report,
-        std::vector<cigar_t<uint8_t>>& cigars) const;
-
-    /**
-     * @brief adds the occurrences at the text ends (see locate_at_text_ends) to the numbers of the occurrences of the
-     *        search as locate reports them: an occurrence at a position that the search does not report is added, and
-     *        one at a position that the search reports with more errors replaces this occurrence
-     * @param P the pattern
-     * @param m length of P
-     * @param k maximum number of errors
-     * @param ivs the effective intervals of the contexts of the search (see effective_intervals)
-     * @param histogram [0..k] histogram[e] is the number of the occurrences with e errors
-     */
-    void count_at_text_ends(const inp_t& P, uint64_t m, uint64_t k, const std::vector<occurrence_interval_t>& ivs,
-        std::vector<uint64_t>& histogram) const;
-
-    // locate_at_text_ends with a matrix of word type word_t
-    template <cigar_mode_t mode, typename word_t, typename report_fnc_t>
-    void locate_at_text_ends_impl(const inp_t& P, uint64_t m, uint64_t k, report_fnc_t& report,
-        std::vector<cigar_t<uint8_t>>& cigars) const;
+    bool is_at_text_end(const search_context_t<query_support>& ctx, direction_t dir) const;
 
     // ############################# INTERNAL METHODS: MATCHED STRINGS #############################
-
-    /**
-     * @brief returns a locate context of a search context that reports each occurrence with its suffix array position
-     *        (see move_rb::locate_output_t), if the index supports it
-     * @tparam ctx_t type of the search context
-     * @param ctx a search context
-     */
-    template <typename ctx_t>
-    static auto locate_phase_with_positions(const ctx_t& ctx)
-    {
-        if constexpr (requires { ctx.template locate_phase<idx_t::_occ_and_sa_pos>(); }) {
-            return ctx.template locate_phase<idx_t::_occ_and_sa_pos>();
-        } else {
-            return ctx.locate_phase();
-        }
-    }
-
-    // returns the node of a context reference
-    template <cigar_mode_t mode>
-    static const node_t& node_of(const context_ref_t<mode>& e) { if constexpr (mode == CIGAR) return *e.first; else return *e; }
-
-    // returns the CIGAR index of a context reference (no_cigar in NO_CIGAR mode)
-    template <cigar_mode_t mode>
-    static uint32_t cigar_idx_of(const context_ref_t<mode>& e) { if constexpr (mode == CIGAR) return e.second; else return no_cigar; }
 
     // returns the index of a new piece in _matched_pieces (a freed one if there is one)
     uint64_t allocate_piece() const
@@ -636,14 +525,16 @@ protected:
     // appends a copy of P[pos, pos + len) to the chain ending at prev (dir == LEFT: prepends it) and returns its index
     uint64_t append_copy(uint64_t prev, uint64_t pos, uint64_t len, direction_t dir) const;
 
-    // copies the matched string (chain and pending copy) of a node to another node; the symbol of an extension is
-    // appended when its node is taken from the stack (see append_last_symbol)
+    // copies the matched string (chain, pending copy and outer symbols) of a node to another node; the symbol of an extension
+    // is appended when its node is taken from the stack (see append_last_symbol)
     void copy_matched_string(node_t& child, const node_t& parent) const
     {
         child.set_last_piece(parent.last_piece_idx());
         child.copy_pos = parent.copy_pos;
         child.copy_len = parent.copy_len;
         child.copy_dir = parent.copy_dir;
+        child.outer_left = parent.outer_left;
+        child.outer_right = parent.outer_right;
     }
 
     // returns the child of a node with the extended context ctx: its matched length is that of the node plus 1, its
@@ -680,6 +571,10 @@ protected:
         return node;
     }
 
+    // returns a node with further outer symbols: the one whose occurrences are selected ones of its string (see apm_selection)
+    template <typename selection_t>
+    node_t with_outer_symbols(const node_t& node, const selection_t& strings, const typename selection_t::selected_t& selected) const;
+
     // appends a matched symbol that equals P[pos] (dir == LEFT: prepends it): to the pending copy if pos continues it,
     // else as a new pending copy (after committing the old one)
     void append_pattern_symbol(node_t& node, uint64_t pos, direction_t dir) const;
@@ -703,64 +598,83 @@ protected:
      */
     void decode_matched_string(const inp_t& P, uint64_t last, inp_t& out) const;
 
-    /**
-     * @brief computes the error count and the occurrence length of each context: P is aligned against the prefix of the
-     *        matched string of the context with the fewest errors (the shortest one on ties, so the alignment does not
-     *        end with a deletion), without a deletion before P[0]; the contexts with at most k errors are collected,
-     *        except those whose matched string without its first symbol has fewer errors
-     * @tparam mode whether a CIGAR is computed for each context
-     * @tparam word_t word type of the edit-distance matrix
-     * @param ctxts the contexts
-     * @param P the pattern
-     * @param m length of P
-     * @param k maximum number of errors
-     * @param ctxts_sorted the contexts with at most k errors are appended to it
-     * @param cigars their CIGARs are appended to it (in CIGAR mode)
-     */
-    template <cigar_mode_t mode, typename word_t>
-    void recompute_errors(node_set_t& ctxts, const inp_t& P, uint64_t m, uint64_t k,
-        std::vector<context_ref_t<mode>>& ctxts_sorted, std::vector<cigar_t<uint8_t>>& cigars) const;
-
     // ############################# INTERNAL METHODS: REPORTING #############################
 
-    /**
-     * @brief sorts contexts by their suffix array intervals (see apm_context_order_t)
-     * @tparam mode whether the references to the contexts carry a CIGAR index
-     * @param ctxts the contexts
-     */
-    template <cigar_mode_t mode>
-    void sort_by_intervals(std::vector<context_ref_t<mode>>& ctxts) const;
+    // returns a symbol that does not occur in the text
+    uint8_t symbol_not_in_text() const
+    { return uint8_t(std::ranges::find(_index.forward_index().map_int(), 0) - _index.forward_index().map_int().begin()); }
+
+    // returns whether a text symbol matches P[pos]; with an error model, also whether it is a free symbol of this position
+    bool matches(const inp_t& P, uint64_t pos, uint8_t sym) const
+    { return P[pos] == sym || (_params.costs != nullptr && _params.costs->is_free(pos, _params.costs->rank(sym))); }
+
+    // returns the cost of each error without an error model or with one in which all errors have the same cost
+    uint64_t cost_of_error() const { return _params.costs == nullptr ? 1 : _params.costs->uniform_cost(); }
+
+    // an occurrence of P in a string: string[first, first + len) has err errors
+    struct aligned_t {
+        uint64_t err;
+        uint64_t first;
+        uint64_t len;
+    };
+
+    // the edit-distance matrices with which P is aligned against strings (see align_string): with P and with P without its first symbol
+    template <typename word_t>
+    struct align_matrices_t {
+        edit_distance_matrix<word_t> whole, without_first;
+    };
+
+    // sets the input of the matrices
+    template <typename word_t>
+    void set_align_matrices(align_matrices_t<word_t>& matrices, const inp_t& P) const;
 
     /**
-     * @brief reports the occurrences of the contexts: each suffix array position is reported once, with the context
-     *        of the fewest errors (the longest on ties) that contains it
+     * @brief finds the prefix of a string against which P has the alignment with the fewest errors (the shortest one on ties, so the
+     *        alignment does not end with a deletion), and removes the symbols from its start that this alignment deletes before the first
+     *        symbol of P; the rest has exactly the returned number of errors
+     * @tparam word_t word type of the edit-distance matrices
+     * @param matrices the matrices of P (see set_align_matrices)
+     * @param P the pattern
+     * @param string the symbols of the string
+     * @param k the largest number of errors
+     * @return the occurrence, with more than k errors if there is none with at most k errors
+     */
+    template <typename word_t>
+    aligned_t align_string(align_matrices_t<word_t>& matrices, const inp_t& P, std::span<const uint8_t> string, uint64_t k) const;
+
+    /**
+     * @brief adds the occurrence of P in the string of each context found by search (see align_string) to strings if it has at most k
+     *        errors
+     * @tparam word_t word type of the edit-distance matrix
+     * @param contexts the contexts
+     * @param P the pattern
+     * @param k the largest number of errors
+     * @param strings the strings
+     */
+    template <typename word_t>
+    void add_strings(const node_set_t& contexts, const inp_t& P, uint64_t k, strings_t& strings) const;
+
+    /**
+     * @brief finds the strings of the occurrences of P and selects the occurrences that are reported
+     * @param P the pattern
+     * @param scheme the search scheme
+     * @return the strings, which are valid until the next query of the thread
+     */
+    const strings_t& select_strings(const inp_t& P, const search_scheme_t& scheme) const;
+
+    /**
+     * @brief reports the selected occurrences of strings
      * @tparam mode whether each occurrence is reported with a CIGAR index
+     * @tparam align_fnc_t type of the function align
      * @tparam report_fnc_t type of the report function
-     * @param ctxts_sorted the contexts (their order is changed)
+     * @param strings the strings
+     * @param align called as align(x, cigar) once for each string x with a selected occurrence; returns the number of errors (or the cost)
+     *        of its occurrences and sets cigar to their CIGAR, if cigar is not nullptr
      * @param report the report function
+     * @return in CIGAR mode, the CIGARs (one per string with a selected occurrence); empty in NO_CIGAR mode
      */
-    template <cigar_mode_t mode, typename report_fnc_t>
-    void report_contexts(std::vector<context_ref_t<mode>>& ctxts_sorted, report_fnc_t& report) const;
-
-    /**
-     * @brief reports every occurrence of every context with the length, the error count and the CIGAR index of the
-     *        context (a suffix array position in nested contexts is reported once per context)
-     * @tparam mode whether each occurrence is reported with a CIGAR index
-     * @tparam report_fnc_t type of the report function
-     * @param ctxts the contexts
-     * @param report the report function
-     */
-    template <cigar_mode_t mode, typename report_fnc_t>
-    void report_every_context(const std::vector<context_ref_t<mode>>& ctxts, report_fnc_t& report) const;
-
-    /**
-     * @brief splits the union of the suffix array intervals of contexts into the maximal intervals in which every
-     *        position is reported with the same context (the one with the fewest errors, the longest on ties)
-     * @param ctxts_sorted the contexts, sorted by the starting positions of their suffix array intervals
-     * @return the intervals, sorted by their starting positions (strictly increasing)
-     */
-    template <cigar_mode_t mode>
-    static std::vector<occurrence_interval_t> effective_intervals(const std::vector<context_ref_t<mode>>& ctxts_sorted);
+    template <cigar_mode_t mode, typename align_fnc_t, typename report_fnc_t>
+    std::vector<cigar_t<uint8_t>> report_strings(const strings_t& strings, align_fnc_t align, report_fnc_t& report) const;
 
     // ############################# INTERNAL METHODS: SEARCH #############################
 
@@ -793,28 +707,27 @@ protected:
      * @tparam matrix_word_t word type of the edit-distance matrices
      * @param P the pattern
      * @param scheme the search scheme
+     * @param bounds [0..scheme.p] part i is P[bounds[i], bounds[i + 1])
      * @return the contexts found by the searches, without duplicates
      */
     template <typename matrix_word_t>
-    node_set_t search(const inp_t& P, const search_scheme_t& scheme) const;
+    node_set_t search(const inp_t& P, const search_scheme_t& scheme, std::vector<uint64_t> bounds) const;
 
     /**
      * @brief matches the part of step p_idx from a context: a depth-first search over the extensions in the direction
-     *        of the step computes the rows of the matrix of the part (see branch_and_bound); the carried descendants
+     *        of the step computes the rows of the matrix of the part (see branch_and_bound); the descendants carried from step p_idx - 1
      *        (see cluster_t::choose_center) are the first rows
      * @tparam matrix_word_t word type of the edit-distance matrix
      * @param node the context
      * @param p_idx the index of the step
      * @param data the data structures of the search
-     * @param descendants_prev_dir the descendants carried in the direction of step p_idx - 1
-     * @param descendants_other_dir the descendants carried in the other direction
-     * @param dists_prev_dir the distances of descendants_prev_dir (the first column of the matrix)
-     * @param dists_other_dir the distances of descendants_other_dir
+     * @param descendants the descendants; only if the step has the direction of step p_idx - 1
+     * @param dists the error count of node and the distances of the descendants, i.e., the first column of the matrix (empty: only the
+     *        error count of node)
      */
     template <typename matrix_word_t>
-    void search_part(node_t& node, uint64_t p_idx, search_data_t<matrix_word_t>& data,
-        std::span<const node_t> descendants_prev_dir, std::span<const node_t> descendants_other_dir,
-        std::span<const uint16_t> dists_prev_dir, std::span<const uint16_t> dists_other_dir) const;
+    void search_part(node_t& node, uint64_t p_idx, search_data_t<matrix_word_t>& data, std::span<const node_t> descendants = {},
+        std::span<const uint16_t> dists = {}) const;
 
     /**
      * @brief adds a context at which the last step of a search ends to the result; of two contexts of the same string,
@@ -834,14 +747,11 @@ protected:
      * @param cluster the final column
      * @param p_idx the index of the step
      * @param data the data structures of the search
-     * @param dists_rev the distances of descendants_rev
-     * @param descendants_rev the descendants carried in the direction other than that of step p_idx
      * @param remaining_descendants the descendants of step p_idx that are not yet rows of its matrix
      */
     template <typename matrix_word_t>
     void flush_cluster(cluster_t& cluster, uint64_t p_idx, search_data_t<matrix_word_t>& data,
-        std::span<const uint16_t> dists_rev, std::span<const node_t> descendants_rev,
-        std::span<const node_t> remaining_descendants) const;
+        std::span<const node_t> remaining_descendants = {}) const;
 
     /**
      * @brief computes the row of a node in the matrix of the part (the row node.match_len()); if the row has a cell in
@@ -854,164 +764,143 @@ protected:
      * @param node the node
      * @param p_idx the index of the step
      * @param data the data structures of the search
-     * @param dists_rev see flush_cluster
-     * @param descendants_rev see flush_cluster
      * @param remaining_descendants see flush_cluster
      * @return true <=> the node is not extended (no cell of the row has at most k_max errors, or the cluster was
      *         flushed)
      */
     template <typename matrix_word_t>
     bool branch_and_bound(edit_distance_matrix<matrix_word_t>& matrix, cluster_t& cluster, const node_t& node,
-        uint64_t p_idx, search_data_t<matrix_word_t>& data, std::span<const uint16_t> dists_rev,
-        std::span<const node_t> descendants_rev, std::span<const node_t> remaining_descendants) const;
+        uint64_t p_idx, search_data_t<matrix_word_t>& data, std::span<const node_t> remaining_descendants = {}) const;
 
     // ############################# INTERNAL METHODS: ERROR MODELS #############################
 
-    // returns the key of the extension parent followed by the symbol sym in _ext_trie_child
-    static uint64_t ext_trie_key(uint32_t parent, uint8_t sym)
-    {
-        return (uint64_t(parent) << std::numeric_limits<uint8_t>::digits) | sym;
-    }
-
-    // returns the extension parent followed by the symbol sym (see _ext_trie_parent), adding it if it is new
-    uint32_t ext_trie_child(uint32_t parent, uint8_t sym) const;
-
-    // returns the key of the member with the extension ext of the list of members with the index members_id
-    static uint64_t member_key(uint32_t members_id, uint32_t ext)
-    {
-        return (uint64_t(members_id) << std::numeric_limits<uint32_t>::digits) | ext;
-    }
-
-    // removes all lists of members from _member_positions (no member may be added to their entries afterwards)
-    void clear_member_positions() const
-    {
-        _member_positions.clear();
-        _num_indexed_lists = 0;
-    }
-
     /**
-     * @brief returns the position of the member of an entry with an extension
-     * @param entry the entry (its members are added to _member_positions if there are at least min_indexed_members)
-     * @param ext the extension
-     * @param hint the position that is checked first
-     * @return the position in entry.members, or entry.members.size() if the entry has no member with the extension
-     */
-    template <typename counters_t>
-    uint64_t member_position(model_entry_t<counters_t>& entry, uint32_t ext, uint64_t hint) const;
-
-    /**
-     * @brief returns the entry of the string of a context in a map, inserting the context with an error count and a
-     *        cost if it is absent
-     * @param map the map
-     * @param node the context
-     * @param err the error count of an inserted entry
-     * @param cost the cost of an inserted entry
-     * @param inserted is set to whether the entry was inserted
-     * @param counters the packed counters of an inserted entry
-     * @param min_counters the smallest value of each counter over the alignments of an inserted entry
-     */
-    template <typename counters_t>
-    model_entry_t<counters_t>& entry_of(string_map_t<counters_t>& map, const node_t& node, uint64_t err, uint16_t cost,
-        bool& inserted, const counters_t& counters = {}, const counters_t& min_counters = {}) const;
-
-    /**
-     * @brief adds a member to an entry, or lowers the error count and the cost of its member with the same extension
-     * @param entry the entry (with members)
-     * @param mem the member
-     * @param hint the position in entry.members at which the member is searched first
-     * @return the position of the member in entry.members
-     */
-    template <typename counters_t>
-    uint64_t add_member(model_entry_t<counters_t>& entry, const model_member_t& mem, uint64_t hint = 0) const;
-
-    /**
-     * @brief inserts a context with an error count and a cost into a map, or lowers the error count and the cost of
-     *        the entry of its string
-     * @param map the map
-     * @param node the context
-     * @param err the error count
-     * @param cost the cost
-     * @param counters the packed counters of an alignment with the cost (kept with the smallest cost)
-     * @param min_counters the smallest value of each counter over the alignments (the entry keeps the smallest values)
-     */
-    template <typename counters_t>
-    void insert_or_lower(string_map_t<counters_t>& map, const node_t& node, uint64_t err, uint16_t cost,
-        const counters_t& counters = {}, const counters_t& min_counters = {}) const;
-
-    /**
-     * @brief inserts a context with members into a map, or adds the members to those of the entry of its string
-     * @param map the map
-     * @param node the context
-     * @param members the members (at least one)
-     */
-    template <typename counters_t>
-    void insert_members(string_map_t<counters_t>& map, const node_t& node, const std::vector<model_member_t>& members) const;
-
-    /**
-     * @brief extends each context with members in a map by the longest common prefix of the extensions of its members
-     *        and removes this prefix from their extensions; a context whose only member has an empty extension then
-     *        represents its own string
-     * @param map the map
-     * @param dir the direction of the extensions of the members
-     */
-    template <typename counters_t>
-    void narrow_to_members(string_map_t<counters_t>& map, direction_t dir) const;
-
-    /**
-     * @brief adds the occurrences at the text ends that the search with unit costs misses (see locate_at_text_ends)
-     *        for a model in which all errors have the same cost: the cheapest alignment against a prefix of the first
-     *        window, and the one with the fewest errors against a suffix of the last window
-     * @tparam mode whether the occurrences have a CIGAR index
-     * @tparam word_t word type of the edit-distance matrix
-     * @param P the pattern
-     * @param windows the windows of the added occurrences; the window of each added occurrence is appended
-     * @param first_idx the CIGAR index of the first window (see locate_model)
-     * @param occ the occurrences; in CIGAR mode, the CIGAR index of an added one is first_idx plus the index of its
-     *        window in windows
-     */
-    template <cigar_mode_t mode, typename word_t>
-    void locate_at_text_ends_model(const inp_t& P, std::vector<inp_t>& windows, uint64_t first_idx,
-        std::vector<aprx_occ_t<mode>>& occ) const;
-
-    /**
-     * @brief locates P with the error model params.costs: for every reported occurrence (pos, len, err), P has a valid
-     *        alignment against T[pos, pos + len) with cost err; the occurrences are reported in increasing order of
-     *        their positions. If no error is possible at the last symbol of P (see apm_costs_t::exact_last), one
-     *        occurrence is reported for every position at which a valid alignment ends, with the smallest cost of these
-     *        alignments; else if no error is possible at its first symbol (see apm_costs_t::exact_first), one for every
-     *        position at which a valid alignment starts. Otherwise, for every valid alignment that starts at a
-     *        position p, an occurrence with at most its cost is reported at most 2 * max_errors() + 1 positions away.
+     * @brief select_strings with the error model params.costs, if not all errors have the same cost (see apm_costs_t::is_uniform): every
+     *        selected occurrence has the cost of a valid alignment of P as its number of errors. If no error is possible at the last symbol
+     *        of P (see apm_costs_t::exact_last), one occurrence is selected for every position at which a valid alignment ends, with the
+     *        smallest cost of these alignments; else if no error is possible at its first symbol (see apm_costs_t::exact_first), one for
+     *        every position at which a valid alignment starts. Otherwise, for every valid alignment that starts at a position p, an
+     *        occurrence with at most its cost is selected at most 2 * max_errors() + 1 positions away.
      *
-     * If all errors have the same cost (see apm_costs_t::uniform_cost), the contexts are computed with search, which
-     * drops the contexts covered by others; else with search_model, which discards contexts by their costs if
-     * apm_costs_t::prunes() is true. With an exact last symbol, P is aligned against the whole string of each context,
-     * every context reports all of its occurrences (see report_every_context), and the cheapest one per end is kept
-     * (see select_cheapest_per_end); with an exact first symbol, report_contexts reports the cheapest one per start.
-     * Otherwise, the occurrences are filtered as with unit costs (see filter_edit_distance_occurrences); if no context
-     * was dropped, the occurrences that cover all others are kept instead (see select_covering_occurrences).
-     * @tparam mode whether each occurrence is reported with a CIGAR index
-     * @tparam report_fnc_t type of the report function
+     * The contexts are computed with search_model, which drops contexts that are covered by others. A string has the cost that search_model
+     * has computed if the labels are exact (see apm_costs_t::has_exact_labels); else P is aligned against the string of each context (see
+     * add_aligned_strings). Without an exact first or last symbol, search_model can have discarded the cheapest alignment of a string if an
+     * alignment of another string covers it (see apm_selection::may_have_better_value).
      * @param P the pattern
      * @param scheme the search scheme (its k must be at least params.costs->max_errors())
-     * @param report the report function
-     * @return in CIGAR mode, the CIGARs (one per context with a reported occurrence); empty in NO_CIGAR mode
+     * @param strings the strings, of which there is none yet
      */
-    template <cigar_mode_t mode, typename report_fnc_t>
-    std::vector<cigar_t<uint8_t>> locate_model(const inp_t& P, const search_scheme_t& scheme,
-        report_fnc_t& report) const;
+    void select_strings_model(const inp_t& P, const search_scheme_t& scheme, strings_t& strings) const;
 
     /**
-     * @brief executes the searches of an error model (see apm_model_plan); in every step, the search is continued from
-     *        each cell of the final column of the part within the bounds of the step (a context reached by the search
-     *        from a shorter context is continued in that search, see process_part), so the result contains every text
-     *        string to which P has a valid alignment if apm_costs_t::prunes() is false
+     * @brief adds the string of each context to strings if P has a valid alignment against it
+     * @param nodes the contexts
+     * @param P the pattern
+     * @param part whether P is aligned against the whole string, or against a prefix with the smallest cost, which is then the occurrence
+     *        string
+     * @param strings the strings
+     */
+    void add_aligned_strings(const std::vector<node_t>& nodes, const inp_t& P, apm_window_part_t part, strings_t& strings) const;
+
+    /* returns the largest distance between the ends of two text strings at the end of P in direction dir for which one of them can
+       replace the other: if the occurrences are reported by their ends (see select_strings_model), none at the last symbol of P; if they
+       are reported by their starts, none at the first one; else at the first one, the largest number of insertions and deletions;
+       without exact labels, none */
+    static uint64_t max_end_shift(const apm_costs_t& costs, direction_t dir)
+    {
+        if (!costs.has_exact_labels()) return 0;
+        const bool by_end = costs.exact_last(), by_start = !by_end && costs.exact_first();
+        if (by_end || by_start) return dir == (by_end ? LEFT : RIGHT) ? std::numeric_limits<uint64_t>::max() : 0;
+        return dir == RIGHT ? std::numeric_limits<uint64_t>::max() : costs.max_indels();
+    }
+
+    /* returns whether a text string that replaces another one at the end of P in direction dir (see max_end_shift) can have another
+       position by which the occurrences are reported (see select_strings_model): then the distance between their ends is limited. Else an
+       alignment with the fewest errors among those with the same reported position and at most the same cost is replaced by
+       one with the same number of errors */
+    static bool moves_position(const apm_costs_t& costs, direction_t dir)
+    {
+        const uint64_t max_shift = max_end_shift(costs, dir);
+        return 0 < max_shift && max_shift < std::numeric_limits<uint64_t>::max();
+    }
+
+    /**
+     * @brief inserts a context into the contexts of a step, or adds labels to the context of its string
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
+     * @param contexts the contexts
+     * @param node the context
+     * @param labels the labels; without a label, the context is not inserted
+     * @param band the dynamic program over the labels
+     */
+    template <typename counters_t>
+    void insert_labels(labeled_contexts_t<counters_t>& contexts, const node_t& node,
+        std::span<const apm_label_t<counters_t>> labels, const apm_label_band<counters_t>& band) const;
+
+    /**
+     * @brief inserts the alignments of the pending nodes [beg, end) of the path of extend_by_part (see insert_labels)
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
+     * @param beg first index in path.pending
+     * @param end end of the indices (exclusive)
+     * @param target the contexts after the step
+     * @param band the dynamic program over the labels
+     * @param path the path
+     */
+    template <typename counters_t>
+    void insert_pending(uint64_t beg, uint64_t end, labeled_contexts_t<counters_t>& target, const apm_label_band<counters_t>& band,
+        labeled_path_t<counters_t>& path) const;
+
+    /**
+     * @brief selects the text strings that the search continues after a step that reaches an end of P at which text strings can replace
+     *        each other (see max_end_shift): a label of a string is not needed for its occurrences that lie in those of a longer string
+     *        with a label that is not worse. If these are most of its occurrences, the label is kept only for the other ones, whose contexts
+     *        have outer symbols (see apm_selection)
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
+     * @param contexts the contexts after the step
+     * @param P the pattern
+     * @param dir the direction of the step
+     * @param max_shift the largest distance between the ends of two such strings (see max_end_shift)
+     * @param band the dynamic program over the labels
+     */
+    template <typename counters_t>
+    void select_at_end(labeled_contexts_t<counters_t>& contexts, const inp_t& P, direction_t dir, uint64_t max_shift,
+        const apm_label_band<counters_t>& band) const;
+
+    /**
+     * @brief handles the alignments of the whole part that end in a row of extend_by_part, if no text strings replace each other after
+     *        the part (see max_end_shift): those that no alignment in a previous row replaces become pending, and those of the pending
+     *        nodes that they replace are discarded
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
+     * @param node the node of the row
+     * @param row the row
+     * @param k_min, min_replacing, target, band, path see extend_by_part
+     */
+    template <typename counters_t>
+    void add_final_labels(const node_t& node, uint64_t row, uint64_t k_min, const min_replacing_errors_t& min_replacing,
+        labeled_contexts_t<counters_t>& target, const apm_label_band<counters_t>& band, labeled_path_t<counters_t>& path) const;
+
+    /**
+     * @brief inserts the alignments of the whole part that end in a row of extend_by_part at an end of P at which text strings can replace
+     *        each other (see max_end_shift), except those that an alignment in a previous row replaces
+     * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
+     * @param node the node of the row
+     * @param row the row
+     * @param labels the labels of these alignments
+     * @param max_shift, target, band, path see extend_by_part
+     */
+    template <typename counters_t>
+    void add_labels_at_end(const node_t& node, uint64_t row, std::span<const apm_label_t<counters_t>> labels, uint64_t max_shift,
+        labeled_contexts_t<counters_t>& target, const apm_label_band<counters_t>& band, labeled_path_t<counters_t>& path) const;
+
+    /**
+     * @brief executes the searches of an error model whose errors do not all have the same cost (see apm_model_plan); each
+     *        context stores the labels of the alignments of its text string (see apm_label_t), and a context without a label within
+     *        the bounds is discarded; for every valid alignment, the result contains the text string of the alignment or of one that
+     *        covers it (see max_end_shift), with the smallest cost of its alignments that are not covered as its error count (see
+     *        apm_costs_t::has_exact_labels)
      *
-     * After a step whose part is at the end of P in its direction, the later steps only extend the other end: the cells
-     * of the final column of a path become members of the context of its first cell in the final column (see
-     * model_member_t), this context is extended by the longest common prefix of the extensions of its members (see
-     * narrow_to_members), and the later steps continue it once for all of them; the members of the contexts of the last
-     * step are then extended to their own contexts.
-     * @tparam matrix_word_t word type of the edit-distance matrix
+     * After a step, a label is only kept if no alignment that ends at most max_indels() text symbols before or after it and
+     * continues with one gap can replace it (see apm_label_band::is_replaced_by_shorter and replaces_shorter).
+     * @tparam matrix_word_t word type of the edit-distance matrices
      * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
      * @param P the pattern
      * @param scheme the search scheme
@@ -1021,52 +910,33 @@ protected:
     std::vector<node_t> search_model(const inp_t& P, const search_scheme_t& scheme) const;
 
     /**
-     * @brief matches a part from a context with an error count and a cost: inserts every context at which the part
-     *        ends with an error count in [k_min, k_max] and a cost of at most the bound of the model into target
-     *
-     * With prune, cells of the final column of a path are discarded by their costs:
-     * 1. A cell is not inserted if an inserted cell above it on the path has a cost of at most its cost minus
-     *    apm_costs_t::prune_slack and, if dir is LEFT, is at most 2 * max_errors() + 1 rows away. Every occurrence of
-     *    the string of the cell then has an occurrence of the string of the inserted cell at the same position (dir is
-     *    RIGHT) or at most that far to the right (dir is LEFT).
-     * 2. A path is not extended further once every cell of its row outside the final column has a cost of at least
-     *    the cost of such an inserted cell plus apm_costs_t::prune_slack.
-     * Only an inserted cell whose string is not empty (an alignment of P against the empty string inserts all of P
-     * and is no occurrence) and whose counters (see apm_cost_band::final_counters) do not exceed their bounds covers
-     * other cells, and with affine gaps (see apm_costs_t::is_affine), no cell of a path is discarded after a restart.
-     *
-     * @tparam matrix_word_t word type of the edit-distance matrix
+     * @brief matches a part from a context: inserts every context at which the part ends with a label with an error count
+     *        in [k_min, k_max] that cannot be replaced (see search_model) into target
+     * @tparam matrix_word_t word type of the matrix
      * @tparam counters_t the type of the packed counters (see apm_costs_t::counter_words)
-     * @param entry the context, its error count (at most k_max) and its cost
+     * @param context the context
      * @param part the part, read in the direction dir
-     * @param beg the first position of the part in P
-     * @param end the position after the last position of the part in P
      * @param dir the direction of the step
-     * @param outer true <=> the part is at the end of P in direction dir; then a context is extended past the end of
-     *        the part although only deletions remain (an alignment does not end with a deletion)
-     * @param collect_as_members true <=> a cell of the final column is inserted as a member of the context of the
-     *        first cell of the final column on its path (see search_model); entry and the contexts of step_contexts
-     *        have no members then
-     * @param prune true <=> cells are discarded by their costs in this step (see above); only if the step is the last
-     *        one or collect_as_members is true (then the model has no counters), and apm_costs_t::prunes()
      * @param k_min the lower bound of the step
+     * @param min_replacing the smallest numbers of errors of the alignments that replace other ones at the end of the part
      * @param k_max the upper bound of the step
-     * @param matrix the matrix of the part read in direction dir
-     * @param band the dynamic program over the costs (see apm_cost_band), or nullptr if the costs are not computed in
-     *        the search (see search_model)
-     * @param step_contexts the contexts of the step, which contain entry; a context of it reached by this search at
-     *        most depth symbols after entry is continued in this search: the matrices are restarted in its row with its
-     *        error count and its cost, and it is marked as covered
-     * @param depth see step_contexts
-     * @param target the map the contexts are inserted into
-     * @param buffers the buffers
+     * @param max_shift if the part ends at an end of P, an alignment is discarded if another one on its path that is not worse
+     *        (see apm_label_band::covers) ends at most max_shift rows before it; 0: no alignment is discarded
+     * @param depth a context of step_contexts that this search reaches at most depth symbols after context is continued in
+     *        this search and marked as covered
+     * @param step_contexts the contexts of the step, which contain context
+     * @param target the contexts after the step
+     * @param matrix the edit-distance matrix of the part read in the direction dir; a node without a cell with at most k_max
+     *        errors in it is not extended
+     * @param band the dynamic program over the labels, set to the part
+     * @param path the buffers of the depth-first search (its stack is empty)
      */
     template <typename matrix_word_t, typename counters_t>
-    void process_part(const model_entry_t<counters_t>& entry, const directional_substring<inp_t>& part, uint64_t beg,
-        uint64_t end, direction_t dir, bool outer, bool collect_as_members, bool prune, uint64_t k_min, uint64_t k_max,
-        edit_distance_matrix<matrix_word_t>& matrix, apm_cost_band<counters_t>* band,
-        string_map_t<counters_t>& step_contexts, uint64_t depth, string_map_t<counters_t>& target,
-        part_buffers_t<counters_t>& buffers) const;
+    void extend_by_part(const labeled_context_t& context, const directional_substring<inp_t>& part, direction_t dir,
+        uint64_t k_min, const min_replacing_errors_t& min_replacing, uint64_t k_max, uint64_t max_shift, uint64_t depth,
+        labeled_contexts_t<counters_t>& step_contexts,
+        labeled_contexts_t<counters_t>& target, edit_distance_matrix<matrix_word_t>& matrix, apm_label_band<counters_t>& band,
+        labeled_path_t<counters_t>& path) const;
 
 public:
     // ############################# CONSTRUCTORS #############################
@@ -1086,7 +956,7 @@ public:
     // ############################# QUERY METHODS #############################
 
     /**
-     * @brief locates P with at most k errors (with an error model, see locate_model); each position is reported at most
+     * @brief locates P with at most k errors (with an error model, see select_strings_model); each position is reported at most
      *        once
      *
      * Every reported (pos, len, err) has ed(P, T[pos, pos + len)) = err <= k, with an alignment that does not start or
@@ -1098,7 +968,7 @@ public:
      * @param P the pattern; throws std::invalid_argument if P.size() + k > aprx_occ_max_len
      * @param scheme the search scheme (provides k)
      * @param report the report function
-     * @return in CIGAR mode, the CIGARs (one per suffix array interval); empty in NO_CIGAR mode
+     * @return in CIGAR mode, the CIGARs (one per text string with a reported occurrence); empty in NO_CIGAR mode
      */
     template <cigar_mode_t mode = NO_CIGAR, typename report_fnc_t>
     std::vector<cigar_t<uint8_t>> locate(const inp_t& P, const search_scheme_t& scheme, report_fnc_t report) const;
@@ -1108,8 +978,7 @@ public:
      * @param P the pattern; throws std::invalid_argument if P.size() + k > aprx_occ_max_len or with an error model
      *        (params.costs)
      * @param scheme the search scheme (provides k)
-     * @return [0..k] h[e] is the number of these occurrences with e errors (the suffix array positions whose context
-     *         with the fewest errors has e errors, see report_contexts)
+     * @return [0..k] h[e] is the number of these occurrences with e errors
      */
     std::vector<uint64_t> count_histogram(const inp_t& P, const search_scheme_t& scheme) const;
 
@@ -1129,11 +998,17 @@ public:
      */
     node_set_t search(const inp_t& P, const search_scheme_t& scheme) const
     {
-        return with_edit_distance_word(scheme.k, [&]<typename word_t>() { return search<word_t>(P, scheme); });
+        const uint64_t m = P.size();
+        if (m > 0 && !fits_search_scheme(m, scheme)) throw std::invalid_argument(too_short_for_scheme("the pattern", m, scheme));
+        // with free symbols, the parts are those of the search with an error model (see apm_model_plan::scheme_bounds)
+        const bool has_free = m > 0 && _params.costs != nullptr && _params.costs->has_free();
+        const std::vector<uint64_t> bounds = has_free ? apm_model_plan<idx_t, query_support>(_index, P, scheme, _params).scheme_bounds()
+            : equal_part_bounds(m, scheme.p);
+        return with_edit_distance_word(scheme.k, [&]<typename word_t>() { return search<word_t>(P, scheme, bounds); });
     }
 };
 
 #include <move_rb/apm/edit.tpp>
-#include <move_rb/apm/model/edit_model.tpp>
+#include <move_rb/apm/model/edit_search.tpp>
 
 #endif // MOVE_R_MOVE_RB_APM_EDIT_HPP

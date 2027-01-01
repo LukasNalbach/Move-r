@@ -36,6 +36,7 @@
 #include <move_r/documents/documents_cli.hpp>
 #include <cli/build_cli.hpp>
 #include <misc/cli_help.hpp>
+#include <misc/fasta.hpp>
 #include <cli/move_r_cli.hpp>
 #include <move_r/move_r.hpp>
 
@@ -66,8 +67,8 @@ void print_help(std::ostream& out)
     h.option("<input_file>...", "", "the text; in the FASTA mode one or more FASTA files, which are concatenated; "
         + compressed_input_help);
     h.group("input");
-    print_fasta_options(h, "FASTA mode: strip the header lines and replace each run of symbols outside the alphabet of "
-        "-alphabet with one separator symbol, which cannot be matched");
+    print_fasta_options(h, "FASTA mode: replace each header line and each run of characters that are not printable with one "
+        "separator symbol, which cannot be matched, and convert the sequences to upper case");
     h.option("-keep-order", "", "map the symbols in their order in the input (default: by decreasing frequency); "
         "then extract-sa, extract-bwt and extract-rlbwt write the arrays in the lexicographic order of the input");
     h.group("what is stored");
@@ -232,8 +233,8 @@ void print_multi_mums_help(std::ostream& out)
     h.option("<input_file>...", "", "the text: one or more FASTA files, which are concatenated; "
         + compressed_input_help);
     h.group("input");
-    print_fasta_options(h, "FASTA mode: strip the header lines and replace each run of symbols outside the alphabet of "
-        "-alphabet with one separator symbol, which cannot be matched");
+    print_fasta_options(h, "FASTA mode: replace each header line and each run of characters that are not printable with one "
+        "separator symbol, which cannot be matched, and convert the sequences to upper case");
     h.group("what is computed");
     print_documents_per_file_option(h, "a multi-MUM then occurs exactly once in every input file, in any of its "
         "records");

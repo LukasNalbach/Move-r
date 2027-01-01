@@ -127,14 +127,12 @@ inline constexpr uint64_t fasta_inverse_probability = 8;
 // a random FASTA file whose text is the input of an index (see random_fasta_input)
 struct fasta_input_file {
     std::string path; // the temporary file (empty: none)
-    std::string alphabet; // the alphabet of the transformation of the file into its text (see random_fasta_alphabet)
     std::string text; // the text of the file (see reference_fasta_text)
 };
 
 /**
  * @brief writes a random FASTA file of at most max_n bytes of sequences (see write_random_fasta_file) to a new temporary
- *        file, if its text with a random alphabet (see random_fasta_alphabet) has at least min_n symbols and a byte
- *        alphabet (see byte_alphabet_fits), else returns no file
+ *        file, if its text has at least min_n symbols and a byte alphabet (see byte_alphabet_fits), else returns no file
  * @param min_n the smallest length of the text
  * @param max_n the largest length of the sequences
  * @param gen random number generator
@@ -143,10 +141,9 @@ template <typename gen_t>
 inline fasta_input_file random_fasta_input(uint64_t min_n, uint64_t max_n, gen_t& gen)
 {
     fasta_input_file fasta;
-    fasta.alphabet = random_fasta_alphabet(gen);
     fasta.path = temporary_file_path("move-r-test-fasta-");
     const std::string file = write_random_fasta_file(fasta.path, max_n, num_byte_values - 1, gen);
-    fasta.text = reference_fasta_text(file, fasta_transform(fasta.alphabet, fasta_separator_symbol));
+    fasta.text = reference_fasta_text(file, fasta_transform(std::string(fasta_default_alphabet), fasta_separator_symbol));
     std::vector<bool> occurs(num_byte_values, false);
     for (char c : fasta.text) occurs[uint8_t(c)] = true;
     const uint64_t sigma = std::count(occurs.begin(), occurs.end(), true);

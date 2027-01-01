@@ -36,7 +36,7 @@
 #include <limits>
 
 #include <move_rb/apm/query.hpp>
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/plan.hpp>
 #include <move_rb/apm/apm.hpp>
 
 /**
@@ -233,6 +233,6 @@ public:
 };
 
 #include <move_rb/apm/hamming.tpp>
-#include <move_rb/apm/model/hamming_model.tpp>
+#include <move_rb/apm/model/hamming_search.tpp>
 
 #endif // MOVE_R_MOVE_RB_APM_HAMMING_HPP

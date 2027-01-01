@@ -55,7 +55,7 @@ int main()
     // -> 11 5
     std::cout << index.input_size() << " " << index.alphabet_size()
               << std::endl;
-    std::cout << format_size(index.size_in_bytes()) << std::endl; // ~> 83 KB
+    std::cout << format_size(index.size_in_bytes()) << std::endl; // ~> 3000 B
 
     // with an RLZ of the differential suffix array, without context tables
     move_rb<_locate_rlzsa> index_rlzsa("abracadabra",
@@ -71,8 +71,7 @@ int main()
     // from a vector of integers
     move_rb<_locate_rlzsa> index_int(
         std::vector<uint32_t>{ 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5 });
-    bool occurs;
-    auto ctx = index_int.context_of(std::vector<uint32_t>{ 3, 5 }, occurs);
+    auto [ctx, occurs] = index_int.context_of(std::vector<uint32_t>{ 3, 5 });
     // -> 1 9
     std::cout << occurs << " " << ctx.locate_phase().locate()[0] << std::endl;
 }
@@ -149,8 +148,7 @@ int main()
 
     // the context of a whole pattern, searched from right to left (starting at
     // the context tables)
-    bool found;
-    auto ctx_a = index.context_of(std::string("a"), found);
+    auto [ctx_a, found] = index.context_of(std::string("a"));
     std::cout << found << " " << ctx_a.num_occ() << std::endl; // -> 1 5
 
     // locate: the occurrence of the sample of the context in O(1) time, then
@@ -324,9 +322,9 @@ Under the edit distance, they are substitutions, insertions and deletions.
 
 ### Search schemes
 
-The search splits P into parts of equal length and searches the parts in several orders. A search scheme defines the
-number of parts, these orders and the numbers of errors that are allowed after each part. The following functions return
-a search scheme:
+The search splits P into parts and searches the parts in several orders. A search scheme defines the number of parts,
+these orders and the numbers of errors that are allowed after each part. Without an error model, the parts have equal
+lengths. The following functions return a search scheme:
 
 - `default_scheme(k)` returns the scheme that the command-line tools use by default. This is the minU scheme for k = 0,
   ..., 7, the scheme of Columba for k = 8, ..., 13 and `balance_scheme(k)` for larger k.
@@ -347,8 +345,11 @@ the occurrence. With the edit distance, the alignment of an occurrence does not 
 
 `count_edit_dist` and `count_edit_dist_histogram` count the occurrences that `locate` reports for the edit distance, but
 they do not compute the positions. Therefore, they also work with an index that cannot locate. They do not support
-[error models](#error-models). The command-line tool can report fewer occurrences than `locate`, because it filters them
-by their positions.
+[error models](#error-models).
+
+With the edit distance, an occurrence with few errors usually leads to further occurrences that start close to it. `locate`
+does not report all of them: for every occurrence with e errors, it reports an occurrence with at most e errors whose
+start is at most 2k + 1 positions away. It does not sort the occurrences by their positions.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -368,7 +369,7 @@ int main()
     // locate with at most 1 mismatch: (position, length, errors)
     for (auto occ : index.locate("abrx", balance_scheme(1), HAMMING_DISTANCE))
         std::cout << occ << " ";
-    std::cout << std::endl; // -> (0, 4, 1) (7, 4, 1)
+    std::cout << std::endl; // ~> (7, 4, 1) (0, 4, 1)
 
     // locate with at most 1 error under the edit distance; a search scheme
     // from its text representation
@@ -376,12 +377,12 @@ int main()
         "p=2 k=1\n{0,1} {0,0} {0,1}\n{1,0} {0,0} {0,1}");
     for (auto occ : index.locate("acda", scheme, EDIT_DISTANCE))
         std::cout << occ << " ";
-    std::cout << std::endl; // -> (3, 3, 1) (5, 3, 1)
+    std::cout << std::endl; // ~> (3, 3, 1) (5, 3, 1)
 
     // with a CIGAR per suffix array interval (= match, X mismatch,
     // I insertion, D deletion)
     std::vector<aprx_occ_t<CIGAR>> occs;
-    auto cigars = index.locate<CIGAR>(std::string("acdab"),
+    auto cigars = index.locate<CIGAR>(std::string("abda"),
         suffix_filter_scheme(1), EDIT_DISTANCE, occs);
     for (auto& occ : occs) {
         std::cout << occ.pos() << ":";
@@ -389,7 +390,7 @@ int main()
             std::cout << run.len << run.code();
         std::cout << " ";
     }
-    std::cout << std::endl; // -> 3:2=1D3= 5:1=1I3=
+    std::cout << std::endl; // ~> 5:1=1I2= 7:2=1X1= 0:2=1X1=
 
     // the occurrences with the fewest errors (at most 3)
     std::vector<aprx_occ_t<>> best;
@@ -398,7 +399,7 @@ int main()
             index.locate(std::string("dacab"), balance_scheme(k),
                 EDIT_DISTANCE, occ);
         });
-    std::cout << errors << " " << best.size() << std::endl; // ~> 2 5
+    std::cout << errors << " " << best.size() << std::endl; // ~> 2 2
 }
 ```
 
@@ -421,6 +422,19 @@ Each error is counted in one part:
 
 The built-in schemes and the tables are complete.
 
+With the edit distance, a search can replace a partial alignment by a cheaper one that falls below a lower bound.
+Another search must then find the occurrence. Without an error model, the search uses lower bounds of 0 unless
+`search_scheme_t::edit_lower_bounds` is set.
+
+`parse_search_scheme` and the scheme generators set `edit_lower_bounds` for nested lower bounds
+(`has_nested_lower_bounds`). Consider the ranges of parts searched up to each step with a positive lower bound,
+across all searches. The bounds are nested if, for every pair of ranges, one contains the other.
+
+`table_scheme` also sets the flag for the tables of `min-u`, `kucherov-k+1`, `kucherov-k+1-greedy`, `kucherov-k+2`,
+`kucherov-k+2-greedy` and `man-best`. With an error model, the flag lets the edit-distance search replace partial
+alignments without checking the lower bounds on the replacement. The search still checks the applicable bounds
+before continuing to the next part.
+
 ### Error models
 
 An error model (`apm_model_t`, header `move_rb/apm/model/model.hpp`) replaces the rule that each error has cost 1. It
@@ -432,7 +446,8 @@ can contain:
 - symbol classes, i.e., pattern symbols that match several text symbols
 - the rule that IUPAC codes match the bases they stand for
 
-The class `apm_costs_t` compiles a model for a pattern. The number of errors of a reported occurrence is then its cost.
+The class `apm_costs_t` (header `move_rb/apm/model/costs.hpp`) compiles a model for a pattern. The number of errors of a
+reported occurrence is then its cost.
 
 ```cpp
 #include <move_rb/move_rb.hpp>
@@ -460,8 +475,8 @@ int main()
 ```
 
 An alignment is valid if the model allows it and its cost is at most the given bound. With the edit distance, many valid
-alignments can lie close to each other. `locate` selects the occurrences that it reports as follows, and it reports them
-in increasing order of their positions:
+alignments can lie close to each other. `locate` selects the occurrences that it reports as follows, without sorting them
+by their positions:
 
 - If the last symbol of P cannot have an error (`apm_costs_t::exact_last`, e.g. with the rule `s,i,d=inf@-1:`), it
   reports one occurrence for every text position at which a valid alignment ends. The occurrence has the smallest cost
@@ -469,7 +484,8 @@ in increasing order of their positions:
 - Otherwise, if the first symbol of P cannot have an error (`apm_costs_t::exact_first`), it reports one occurrence for
   every text position at which a valid alignment starts.
 - Otherwise, it reports, for every valid alignment, an occurrence with at most the same cost. The start of this
-  occurrence is at most 2e + 1 positions away from the start of the alignment, where e is `apm_costs_t::max_errors()`.
+  occurrence is at most 2e + 1 positions away from the start of the alignment, where e is `apm_costs_t::max_errors()`,
+  and no separator of the sequences lies between the occurrence and the alignment.
 
 ### Scores
 
@@ -542,8 +558,8 @@ int main()
     std::cout << index.has_documents() << " "
               << index.documents().num_documents() << std::endl;
 
-    bool occurs;
-    auto ctx = index.context_of(std::string("ACG"), occurs);
+    auto [ctx, occurs] = index.context_of(std::string("ACG"));
+    if (!occurs) return 1;
     // the documents of the occurrences of "ACG"
     auto source = [&](auto&& report) {
         ctx.locate_phase().locate([&](uint64_t occ) { report(docs.document_of(occ)); });
@@ -558,7 +574,8 @@ int main()
 
     // the documents with the numbers of occurrences of "TA", and the
     // document with the most occurrences
-    auto ctx_ta = index.context_of(std::string("TA"), occurs);
+    auto [ctx_ta, ta_occurs] = index.context_of(std::string("TA"));
+    if (!ta_occurs) return 1;
     auto source_ta = [&](auto&& report) {
         ctx_ta.locate_phase().locate([&](uint64_t occ) { report(docs.document_of(occ)); });
     };

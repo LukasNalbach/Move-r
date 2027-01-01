@@ -48,7 +48,7 @@
 #include <gtest/gtest.h>
 #include <gtl/phmap.hpp>
 
-#include <move_rb/apm/model/model.hpp>
+#include <move_rb/apm/model/costs.hpp>
 #include <move_rb/apm/query.hpp>
 #include <misc/fasta.hpp>
 #include <misc/hash.hpp>
@@ -209,8 +209,7 @@ inline std::vector<aprx_occ_t<>> reference_edit_occurrences(const apm_text_t& te
 /**
  * @brief checks the occurrences of a pattern located with the edit distance: no position is reported twice, every
  *        occurrence lies in one sequence of the text and has the reported edit distance (at most k), and the
- *        occurrences cover the naive occurrences before and after filtering them (see verify_edit_distance_coverage
- *        and filter_edit_distance_occurrences)
+ *        occurrences cover the naive occurrences of their sequences (see verify_edit_distance_coverage)
  * @param occ the located occurrences, sorted by their positions
  * @param correct the naive occurrences (see reference_edit_occurrences)
  * @param pattern the pattern
@@ -240,9 +239,8 @@ inline void verify_edit_occurrences(std::vector<aprx_occ_t<>> occ, const std::ve
             << o.len() << " has " << it->second << " errors, not " << o.err();
     }
 
-    EXPECT_TRUE(verify_edit_distance_coverage(occ, correct, k));
-    filter_edit_distance_occurrences(occ, k);
-    EXPECT_TRUE(verify_edit_distance_coverage(occ, correct, k));
+    auto end_of_sequence = [&](uint64_t pos) { return pos + text.sequence_rest(pos); };
+    EXPECT_TRUE(verify_edit_distance_coverage(occ, correct, k, end_of_sequence));
 }
 
 /**

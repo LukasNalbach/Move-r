@@ -41,6 +41,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <tsl/sparse_set.h>
 
@@ -715,32 +716,30 @@ public:
         uint64_t e_, uint64_t b_R_, uint64_t e_R_) const;
 
     /**
-     * @brief returns the search context of P; the search extends the empty pattern by the symbols of P from right to
-     *        left, and reads the contexts of the suffixes of at most context_tables_max_length() symbols from the
-     *        context tables
+     * @brief searches for P from right to left, using the context tables for suffixes of at most
+     *        context_tables_max_length() symbols
      * @tparam query_support whether the returned context supports COUNT or LOCATE queries
      * @param P the pattern
-     * @param occurs is set to whether P occurs in the input
-     * @return the search context of P (of the longest suffix of P that occurs in the input, if P does not occur)
+     * @return (the search context of the longest suffix of P that occurs in the input, whether P occurs in the input)
      */
     template <query_support_t query_support = LOCATE, typename pat_t>
         requires(!move_r_is_pattern_view<std::remove_cvref_t<pat_t>>)
-    search_context_t<query_support> context_of(const pat_t& P, bool& occurs) const
-    { return context_of<query_support>(move_r_pattern_view_t<pat_t>(P), occurs); }
+    std::tuple<search_context_t<query_support>, bool> context_of(const pat_t& P) const
+    { return context_of<query_support>(move_r_pattern_view_t<pat_t>(P)); }
 
     template <query_support_t query_support = LOCATE, typename sym_t>
-    search_context_t<query_support> context_of(move_r_pattern_view<sym_t> P, bool& occurs) const;
+    std::tuple<search_context_t<query_support>, bool> context_of(move_r_pattern_view<sym_t> P) const;
 
     /**
      * @brief returns the search context of P for approximate pattern matching (see apm_context_t and
      *        context_of)
      * @tparam query_support whether the returned context supports COUNT or LOCATE queries
      * @param P the pattern
-     * @param occurs is set to whether P occurs in the input
+     * @return (the search context of the longest suffix of P that occurs in the input, whether P occurs in the input)
      */
     template <query_support_t query_support, typename pat_t>
-    apm_context_t<query_support> apm_context_of(const pat_t& P, bool& occurs) const
-    { return context_of<query_support>(P, occurs); }
+    std::tuple<apm_context_t<query_support>, bool> apm_context_of(const pat_t& P) const
+    { return context_of<query_support>(P); }
 
 
     /* counts the occurrences of a NUL-terminated pattern with at most k mismatches (Hamming distance); as a template,
@@ -822,7 +821,8 @@ public:
     { return count_hamming_dist_histogram(move_r_pattern_view_t<pat_t>(P), scheme, params); }
 
     /**
-     * @brief locates a pattern with at most k errors (w.r.t. dist_metr)
+     * @brief locates a pattern with at most k errors (w.r.t. dist_metr); with the edit distance, for every occurrence with e errors, one
+     *        with at most e errors is reported whose start is at most 2k + 1 positions away (see apm_edit::locate)
      * @tparam mode whether the occurrences store a CIGAR alignment
      * @param P the pattern to search (as bytes)
      * @param scheme the search scheme to use (provides k)

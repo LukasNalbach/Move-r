@@ -164,4 +164,64 @@ inline uint64_t context_tables::size_in_bytes(context_order_t order) const
     return size;
 }
 
+inline void context_tables::order_t::serialize(std::ostream& out) const
+{
+    beg.serialize(out);
+    primary_keys.serialize(out);
+    secondary_keys.serialize(out);
+    uint64_t size = end_exceptions.size();
+    out.write((char*) &size, sizeof(uint64_t));
+
+    // write each pair as two 64-bit words (the padding bytes of a pair are not initialized)
+    static_assert(sizeof(std::pair<uint32_t, uint64_t>) == 2 * sizeof(uint64_t));
+    std::vector<uint64_t> words;
+    words.reserve(2 * size);
+
+    for (const auto& [exc_entry, exc_end] : end_exceptions) {
+        words.push_back(exc_entry);
+        words.push_back(exc_end);
+    }
+
+    if (size != 0) out.write((const char*) words.data(), size * sizeof(std::pair<uint32_t, uint64_t>));
+}
+
+inline void context_tables::order_t::load(std::istream& in)
+{
+    beg.load(in);
+    primary_keys.load(in);
+    secondary_keys.load(in);
+    uint64_t size;
+    in.read((char*) &size, sizeof(uint64_t));
+    end_exceptions.resize(size);
+    if (size != 0) in.read((char*) end_exceptions.data(), size * sizeof(std::pair<uint32_t, uint64_t>));
+}
+
+inline void context_tables::serialize(std::ostream& out) const
+{
+    out.write((const char*) &format, sizeof(uint64_t));
+    uint64_t num_levels = levels.size();
+    out.write((char*) &num_levels, sizeof(uint64_t));
+    out.write((char*) &sigma, sizeof(uint64_t));
+    write_vector(out, symbol_entries);
+
+    for (const level_t& l : levels) l.serialize(out);
+}
+
+inline void context_tables::load(std::istream& in)
+{
+    uint64_t stored_format;
+    in.read((char*) &stored_format, sizeof(uint64_t));
+
+    if (stored_format != format)
+        throw std::runtime_error("the index stores context tables of an older format; build it again");
+
+    uint64_t num_levels;
+    in.read((char*) &num_levels, sizeof(uint64_t));
+    in.read((char*) &sigma, sizeof(uint64_t));
+    read_vector(in, symbol_entries);
+    levels.resize(num_levels);
+
+    for (level_t& l : levels) l.load(in);
+}
+
 #endif // MOVE_R_DATA_STRUCTURES_CONTEXT_TABLES_CONTEXT_TABLES_TPP

@@ -398,19 +398,20 @@ struct search_scheme_family_t {
     std::string_view name; // the name of the family (the value of -scheme in the command-line tools)
     uint16_t k_first; // the number of errors of the first table
     std::span<const std::string_view> tables; // [0..] tables[i] is the table of the scheme for k_first + i errors
+    bool edit_lower_bounds = false; // whether the family supports edit-distance lower bounds independently of nesting
 };
 
 // the families of search schemes given as tables
 inline constexpr std::array<search_scheme_family_t, 9> search_scheme_families {{
-    { "min-u", 0, search_scheme_tables::min_u },
-    { "columba", 8, search_scheme_tables::columba },
-    { "kianfar", 1, search_scheme_tables::kianfar },
-    { "kucherov-k+1", 1, search_scheme_tables::kucherov_k1 },
-    { "kucherov-k+1-greedy", 1, search_scheme_tables::kucherov_k1_greedy },
-    { "kucherov-k+2", 1, search_scheme_tables::kucherov_k2 },
-    { "kucherov-k+2-greedy", 1, search_scheme_tables::kucherov_k2_greedy },
-    { "man-best", 4, search_scheme_tables::man_best },
-    { "01star0", 1, search_scheme_tables::zero_one_star_zero },
+    { .name = "min-u", .k_first = 0, .tables = search_scheme_tables::min_u, .edit_lower_bounds = true },
+    { .name = "columba", .k_first = 8, .tables = search_scheme_tables::columba },
+    { .name = "kianfar", .k_first = 1, .tables = search_scheme_tables::kianfar },
+    { .name = "kucherov-k+1", .k_first = 1, .tables = search_scheme_tables::kucherov_k1, .edit_lower_bounds = true },
+    { .name = "kucherov-k+1-greedy", .k_first = 1, .tables = search_scheme_tables::kucherov_k1_greedy, .edit_lower_bounds = true },
+    { .name = "kucherov-k+2", .k_first = 1, .tables = search_scheme_tables::kucherov_k2, .edit_lower_bounds = true },
+    { .name = "kucherov-k+2-greedy", .k_first = 1, .tables = search_scheme_tables::kucherov_k2_greedy, .edit_lower_bounds = true },
+    { .name = "man-best", .k_first = 4, .tables = search_scheme_tables::man_best, .edit_lower_bounds = true },
+    { .name = "01star0", .k_first = 1, .tables = search_scheme_tables::zero_one_star_zero },
 }};
 
 // returns the family of search schemes given as tables with a name, or nullptr if there is none
@@ -450,7 +451,11 @@ inline const search_scheme_t& table_scheme(const search_scheme_family_t& family,
 
         for (const search_scheme_family_t& f : search_scheme_families) {
             schemes.emplace_back();
-            for (std::string_view table : f.tables) schemes.back().emplace_back(parse_search_scheme(std::string(table)));
+
+            for (std::string_view table : f.tables) {
+                auto& scheme = schemes.back().emplace_back(parse_search_scheme(std::string(table)));
+                if (f.edit_lower_bounds) scheme.edit_lower_bounds = true;
+            }
         }
 
         return schemes;

@@ -104,7 +104,7 @@ uint64_t apm_hamming<idx_t>::count(const inp_t& P, const search_scheme_t& scheme
         return count;
     }
 
-    if (k == 0) return _index.forward_index().count(P);
+    if (k == 0) return this->count_exact(P);
 
     uint64_t count = 0;
 
@@ -127,7 +127,7 @@ std::vector<uint64_t> apm_hamming<idx_t>::count_histogram(const inp_t& P, const 
 
     std::vector<uint64_t> histogram(k + 1, 0);
 
-    if (k == 0) { histogram[0] = _index.forward_index().count(P); return histogram; }
+    if (k == 0) { histogram[0] = this->count_exact(P); return histogram; }
 
     // the occurrences of a search context have the same number of mismatches
     auto result = search<COUNT>(P, scheme);
@@ -149,6 +149,7 @@ std::vector<cigar_t<uint8_t>> apm_hamming<idx_t>::locate(const inp_t& P, const s
 
     // in CIGAR mode, the search also fills _cigars
     auto result = _params.costs != nullptr ? search_model<LOCATE>(P, scheme) : search<LOCATE>(P, scheme);
+    if constexpr (mode == CIGAR) require_storable_string_indices(_cigars.size());
 
     this->locate_contexts(result.contexts(), [](const auto& node) -> const auto& { return node.ctx; },
         [&](const auto& node, uint64_t occ) {
@@ -253,7 +254,7 @@ auto apm_hamming<idx_t>::search(const inp_t& P, const search_scheme_t& scheme) c
                     st = std::move(children.only());
                 } else {
                     if (!meets_lower_bounds(cur, next_step, num_errors)) break;
-                    auto [next_ctx, occurs] = ctx.extend(P[cur.pos], cur.dir);
+                    auto [next_ctx, occurs] = this->extend_with_match(ctx, P[cur.pos], cur.dir);
                     if (!occurs) break;
 
                     if (next_step == p) {

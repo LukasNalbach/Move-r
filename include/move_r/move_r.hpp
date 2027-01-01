@@ -283,7 +283,7 @@ class document_map;
 
 /**
  * @brief parameters for building the index of the text described by a FASTA file; each header line and each
- *        run of symbols outside the allowed alphabet is replaced by one separator (see pfp_rlbwt::fasta_transform)
+ *        run of symbols outside fasta_default_alphabet is replaced by one separator (see pfp_rlbwt::fasta_transform)
  */
 struct fasta_input_t {
     uint64_t text_len = 0; // length of the text (0 <=> the input is not a FASTA file or it is read once, see read_once)
@@ -291,8 +291,7 @@ struct fasta_input_t {
     // which then stores the sequences, see pfp_cache_fasta_section)
     const uint64_t* byte_freqs = nullptr;
     uint8_t separator = uint8_t(fasta_separator_symbol); // the separator symbol (if transform is nullptr)
-    std::string alphabet = std::string(fasta_default_alphabet); // the symbols that are kept (if transform is nullptr)
-    // the transformation of the FASTA file into the text; nullptr <=> the one of alphabet and separator
+    // the transformation of the FASTA file into the text; nullptr <=> the one of fasta_default_alphabet and separator
     const pfp_rlbwt::fasta_transform* transform = nullptr;
     // sampled positions in the text with their offsets in the file (see pfp_rlbwt::fasta_sample); if nullptr,
     // pfp_rlbwt::fasta_source computes them
@@ -307,7 +306,7 @@ struct fasta_input_t {
 
     // returns the transformation of the FASTA file into the text (see transform)
     pfp_rlbwt::fasta_transform text_transform() const
-    { return transform != nullptr ? *transform : pfp_rlbwt::fasta_transform(alphabet, separator); }
+    { return transform != nullptr ? *transform : pfp_rlbwt::fasta_transform(std::string(fasta_default_alphabet), separator); }
 };
 
 // log_data_structures of move_r and move_rb prints the arrays only for inputs up to this length (debugging)
@@ -503,7 +502,7 @@ public:
     static constexpr bool supports_multiple_locate = supports_locate && !support_info.one_occurrence;
     // true <=> the index has an rlz of the differential suffix array
     static constexpr bool has_SA_rlz = support_info.SA_rlz;
-    // true <=> the index supports random access to the suffix array (see SA)
+    // true <=> the index supports access to the suffix array (see SA and SA_range)
     static constexpr bool has_SA_access = has_SA_rlz;
 
     /* true <=> the suffix array is also sampled at the ends of the BWT runs (see move_r_params::sample_run_ends): in a
@@ -1134,14 +1133,18 @@ public:
     inline uint64_t BWT(uint64_t i) const;
 
     /**
-     * @brief returns SA[i] (with random access to the suffix array, see has_SA_access)
+     * @brief returns SA[i] by decoding differences of the suffix array
+     *
+     * The decoding starts with the sample SA[j] at the start j of the BWT run containing i. After finding the sample and
+     * the first difference, decoding takes O(i - j + 1) time in total and O(l) time per phrase, where l is the
+     * length of the longest RLZ phrase.
      * @param i [0..input size]
      * @return SA[i]
      */
     uint64_t SA(uint64_t i) const requires(has_SA_access);
 
     /**
-     * @brief reports SA[b..e] (with random access to the suffix array, see has_SA_access)
+     * @brief reports SA[b..e]: decodes SA[b] (see SA) and then SA[b + 1..e]
      * @tparam fnc_t type of report
      * @param b first position
      * @param e last position (b <= e)
@@ -1231,13 +1234,9 @@ public:
         inline bool match(move_r_pattern_view<sym_t> P)
         {
             reset();
-            const int64_t matched = idx->context_table_search(P, bs);
-
-            if (matched < 0) {
-                reset();
-                return false;
-            }
-
+            const auto [matched, state] = idx->context_table_search(P);
+            if (matched < 0) return false;
+            bs = state;
             l = uint64_t(matched);
 
             for (uint64_t i = P.size() - l; i > 0; i--) {
@@ -1337,16 +1336,15 @@ public:
     inline backward_search_state_t empty_backward_search() const;
 
     /**
-     * @brief sets bs to the state of the backward search for the last context_table_length() symbols of P, read from
-     *        the context table
+     * @brief matches the last context_table_length() symbols of P with the context table
      * @tparam sym_t symbol type of the pattern
      * @param P the pattern
-     * @param bs set to the state (unchanged if 0 is returned)
-     * @return the number of symbols matched: context_table_length(), or 0 if there is no table or P is shorter than its
-     *         strings; -1 if the last context_table_length() symbols of P do not occur in T
+     * @return the number of symbols matched and the state of the backward search for them; the number is
+     *         context_table_length(), or 0 if there is no table or P is shorter than its strings, or -1 if the last
+     *         context_table_length() symbols of P do not occur in T
      */
     template <typename sym_t>
-    inline int64_t context_table_search(move_r_pattern_view<sym_t> P, backward_search_state_t& bs) const;
+    inline std::pair<int64_t, backward_search_state_t> context_table_search(move_r_pattern_view<sym_t> P) const;
 
     /**
      * @brief prepends sym to the currently matched pattern P and adjusts the state of the backward search to the
