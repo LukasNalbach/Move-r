@@ -140,7 +140,6 @@ void run_each_query(std::deque<query_t>& queries, run_fnc_t run)
         std::packaged_task<void()> task([&] {
             run(queries[i]);
             close_output_file(queries[i].output_file, queries[i].path_output_file);
-            omp_pause_resource_all(omp_pause_hard); // ends the threads that the query has started
         });
 
         std::future<void> result = task.get_future();

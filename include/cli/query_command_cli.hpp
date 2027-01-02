@@ -45,8 +45,6 @@
 #include <string>
 #include <vector>
 
-#include <omp.h>
-
 #include <cli/index_cli.hpp>
 #include <cli/query_cli.hpp>
 #include <misc/cli_help.hpp>
@@ -159,8 +157,8 @@ template <typename query_t, typename paths_fnc_t>
 void open_output_files(std::deque<query_t>& queries, paths_fnc_t paths_of);
 
 /**
- * @brief runs queries one after the other and closes their files of -o; each query runs on new threads, so that it does not use memory
- *        that an earlier query has allocated for its threads
+ * @brief runs queries one after the other and closes their files of -o; each query runs on a new thread, so that it does not use memory
+ *        that an earlier query has allocated for its thread
  * @tparam query_t the type of a query, derived from command_query_t
  * @tparam run_fnc_t type of the function run
  * @param queries the queries; if there are several, each is printed before it is run
