@@ -385,18 +385,35 @@ inline bool apm_locate_with_cigar(const apm_query_cli_t& apm)
 
 /**
  * @brief throws if the index does not support the approximate queries of a patterns file: for the edit distance and
- *        the error models, the symbols are ranked with the map of the bytes (see move_r::map_int)
+ *        the error models, the symbols are ranked with the map of the bytes (see move_r::map_int), and the alignments are
+ *        written with the sequences of the text
  * @tparam index_t type of the index
  * @param apm the options of the approximate queries
+ * @param run the files and the names of the queries
  * @param index the index
- * @param path_index_file the index file
- * @throws std::runtime_error if the index has no byte alphabet but the queries need one
+ * @throws usage_error if -docs is combined with an output of alignments; std::runtime_error if the index has no byte alphabet or no
+ *         sequences but the queries need them
  */
 template <typename index_t>
-void require_apm_alphabet(const apm_query_cli_t& apm, const index_t& index, const std::string& path_index_file)
+void require_apm_support(const apm_query_cli_t& apm, const apm_query_run_t& run, const index_t& index)
 {
     if (!index.forward_index().byte_alphabet && (apm.metric == EDIT_DISTANCE || has_error_model(apm)))
-        throw std::runtime_error(path_index_file + " " + edit_distance_needs_byte_alphabet);
+        throw std::runtime_error(run.path_index_file + " " + edit_distance_needs_byte_alphabet);
+
+    const std::string option = !apm.path_sam_file.empty() ? "-sam" : !apm.path_bam_file.empty() ? "-bam" : !apm.path_paf_file.empty() ? "-paf"
+        : !apm.path_bed_file.empty() ? "-bed" : !apm.path_strings_file.empty() ? "-strings" : "";
+    if (option.empty()) return;
+    if (run.documents != nullptr) throw usage_error("-docs cannot be combined with -sam, -bam, -paf, -bed and -strings");
+
+    if (!index.seq_data().has_sequences()) {
+        throw std::runtime_error(option + " needs an index built with " + run.built_with + " (" + run.path_index_file + " stores no sequences)");
+    }
+}
+
+// returns the paths of the output files of the approximate queries (empty ones are not given)
+inline std::vector<std::string> output_paths_of(const apm_query_cli_t& apm)
+{
+    return {apm.path_hist_file, apm.path_sam_file, apm.path_bam_file, apm.path_paf_file, apm.path_bed_file, apm.path_strings_file};
 }
 
 // ############################# COUNT #############################

@@ -590,23 +590,19 @@ inline void run_apm_count_queries(const index_t& index, apm_query_cli_t& apm, co
         .additional_memory = additional_memory(baseline_alloc) });
 
     if (run.options.measurement_file.is_open()) {
-        {
-            result_line line(run.options.measurement_file);
-            line("algo", "count_" + run.measurement_name)
-                ("dist_metric", (apm.metric == HAMMING_DISTANCE ? "hamming" : "edit"))
-                ("text", run.options.text_name)
-                ("n", index.forward_index().input_size())
-                ("pattern_length", pattern_length)
-                ("num_patterns", num_patterns)
-                ("max_mismatches", apm.max_errors)
-                ("num_occurrences", num_occurrences)
-                ("time_query", time_count)
-                ("num_threads", threads)
-                ("time_wall", totals.time_wall);
-            log_sizes(run.options.measurement_file);
-        }
-
-        run.options.measurement_file.close();
+        result_line line(run.options.measurement_file);
+        line("algo", "count_" + run.measurement_name)
+            ("dist_metric", (apm.metric == HAMMING_DISTANCE ? "hamming" : "edit"))
+            ("text", run.options.text_name)
+            ("n", index.forward_index().input_size())
+            ("pattern_length", pattern_length)
+            ("num_patterns", num_patterns)
+            ("max_mismatches", apm.max_errors)
+            ("num_occurrences", num_occurrences)
+            ("time_query", time_count)
+            ("num_threads", threads)
+            ("time_wall", totals.time_wall);
+        log_sizes(run.options.measurement_file);
     }
 }
 
@@ -657,15 +653,6 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     const uint64_t threads = run.options.threads;
     const fasta_sequence_data& sequences = index.seq_data();
     const document_map* documents = run.documents;
-
-    if (write_alignments && documents != nullptr)
-        throw usage_error("-docs cannot be combined with -sam, -bam, -paf, -bed and -strings");
-
-    if (write_alignments && !sequences.has_sequences()) {
-        throw std::runtime_error(std::string(write_sam ? "-sam" : write_bam ? "-bam" : write_paf ? "-paf" : write_bed ? "-bed" : "-strings")
-            + " needs an index built with " + run.built_with + " (" + run.path_index_file + " stores no sequences)");
-    }
-
     if (write_sam) write_sam_header(apm.sam_file, sequences, apm.tool, apm.command_line);
     if (write_bam) write_bam_header(apm.bam_file, sequences, apm.tool, apm.command_line, threads, apm.bam_level);
     const uint64_t baseline_alloc = malloc_count_current();
@@ -851,25 +838,21 @@ inline void run_apm_locate_queries(const index_t& index, apm_query_cli_t& apm, c
     print_query_summary(totals, threads, summary);
 
     if (run.options.measurement_file.is_open()) {
-        {
-            result_line line(run.options.measurement_file);
-            line("algo", "locate_" + run.measurement_name)
-                ("dist_metric", (apm.metric == HAMMING_DISTANCE ? "hamming" : "edit"))
-                ("text", run.options.text_name)
-                ("n", index.forward_index().input_size())
-                ("pattern_length", pattern_length)
-                ("num_patterns", num_patterns)
-                ("max_mismatches", apm.max_errors)
-                ("num_occurrences", num_occurrences);
-            if (documents != nullptr) line("num_documents", num_documents);
-            line("time_query", time_locate)
-                ("num_threads", threads)
-                ("time_wall", totals.time_wall)
-                ("checksum", checksum);
-            log_sizes(run.options.measurement_file);
-        }
-
-        run.options.measurement_file.close();
+        result_line line(run.options.measurement_file);
+        line("algo", "locate_" + run.measurement_name)
+            ("dist_metric", (apm.metric == HAMMING_DISTANCE ? "hamming" : "edit"))
+            ("text", run.options.text_name)
+            ("n", index.forward_index().input_size())
+            ("pattern_length", pattern_length)
+            ("num_patterns", num_patterns)
+            ("max_mismatches", apm.max_errors)
+            ("num_occurrences", num_occurrences);
+        if (documents != nullptr) line("num_documents", num_documents);
+        line("time_query", time_locate)
+            ("num_threads", threads)
+            ("time_wall", totals.time_wall)
+            ("checksum", checksum);
+        log_sizes(run.options.measurement_file);
     }
 
     if (write_sam) std::cout << "wrote SAM output to " << apm.path_sam_file << std::endl;

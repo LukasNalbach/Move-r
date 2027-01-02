@@ -35,37 +35,35 @@
 #include <move_rb/apm/edit.hpp>
 
 template <typename idx_t, query_support_t query_support>
-void apm_edit<idx_t, query_support>::select_strings_model(const inp_t& P, const search_scheme_t& scheme, strings_t& strings) const
+auto apm_edit<idx_t, query_support>::select_strings_model(const inp_t& P, const search_scheme_t& scheme, strings_t& strings) const
+    -> std::vector<node_t>
 {
     const apm_costs_t& costs = *_params.costs;
-
-    const std::vector<node_t> nodes = with_edit_distance_word(costs.max_errors(), [&]<typename word_t>() {
+    std::vector<node_t> contexts = with_edit_distance_word(costs.max_errors(), [&]<typename word_t>() {
         auto search = [&]<typename counters_t>() { return search_model<word_t, counters_t>(P, scheme); };
         return costs.num_counters() == 0 ? search.template operator()<apm_no_counters>() : costs.with_counters(search);
     });
 
-    require_storable_string_indices(nodes.size());
+    require_storable_string_indices(contexts.size());
     // the occurrences are reported by their ends if no error is possible at the last symbol of P, else by their starts if none is possible
     // at its first symbol
     const bool by_end = costs.exact_last(), by_start = !by_end && costs.exact_first();
 
     if (costs.has_exact_labels()) {
-        inp_t text;
-
-        for (const node_t& node : nodes) {
+        for (const node_t& node : contexts) {
             if (node.occ_len() == 0) continue; // the empty string is no occurrence
-            decode_matched_string(P, node.last_piece_idx(), text);
-            strings.add(node.ctx, text, node.outer_left, node.occ_len(), node.ctx.errors());
+            strings.add(node, node.outer_left, node.occ_len(), node.ctx.errors());
         }
     } else {
-        add_aligned_strings(nodes, P, by_end ? APM_WHOLE_WINDOW : APM_WINDOW_PREFIX, strings);
+        add_aligned_strings(contexts, P, by_end ? APM_WHOLE_WINDOW : APM_WINDOW_PREFIX, strings);
     }
 
     /* for each valid alignment, a string with an occurrence of at most its cost is found: if the occurrences are reported by their ends or
        their starts, one with the same end or start, else one that starts at most max_shift positions away */
     const uint64_t max_shift = by_end || by_start ? 0 : max_end_shift(costs, LEFT);
     const uint64_t max_dist = by_end || by_start ? std::numeric_limits<uint64_t>::max() : 2 * costs.max_errors() + 1 - max_shift;
-    strings.select(by_end ? APM_SAME_END : by_start ? APM_SAME_START : APM_OVERLAP, max_dist, max_shift);
+    strings.select(string_decoder(P), by_end ? APM_SAME_END : by_start ? APM_SAME_START : APM_OVERLAP, max_dist, max_shift);
+    return contexts;
 }
 
 template <typename idx_t, query_support_t query_support>
@@ -90,7 +88,7 @@ void apm_edit<idx_t, query_support>::add_aligned_strings(const std::vector<node_
         // the cells of the previous string in the longest common prefix are reused
         const uint64_t lcp = std::ranges::mismatch(text, previous).in1 - text.begin();
         const auto [cost, len] = costs.align_reusing(text, nullptr, lcp, part);
-        if (cost <= costs.bound()) strings.add(nodes[x].ctx, text, 0, len, cost);
+        if (cost <= costs.bound()) strings.add(nodes[x], 0, len, cost);
         std::swap(previous, text);
     }
 }
@@ -308,28 +306,24 @@ void apm_edit<idx_t, query_support>::select_at_end(labeled_contexts_t<counters_t
         bool covers(const value_t& a, const value_t& b) const { return a.len > b.len && band->covers(a.label, b.label); }
     };
 
-    static thread_local apm_selection<search_context_t<query_support>, value_t, order_t> strings;
+    static thread_local apm_selection<node_t, value_t, order_t> strings;
     static thread_local labeled_contexts_t<counters_t> selected_contexts;
     strings.clear(symbol_not_in_text());
     selected_contexts.clear();
-    std::vector<const labeled_context_t*> context_of; // [0..strings.num_strings()-1] the contexts of the strings
-    inp_t text;
 
     for (const labeled_context_t& context : contexts.contexts) {
         const auto labels = contexts.labels_of(context);
         // the empty string is not an occurrence, so its alignments replace no other ones
         if (context.node.occ_len() == 0) { insert_labels<counters_t>(selected_contexts, context.node, labels, band); continue; }
-        decode_matched_string(P, context.node.last_piece_idx(), text);
-
-        strings.add(context.node.ctx, text, context.node.outer_left, context.node.occ_len(), value_t {labels[0], context.node.occ_len()});
+        strings.add(context.node, context.node.outer_left, context.node.occ_len(), value_t {labels[0], context.node.occ_len()});
         for (const auto& label : labels.subspan(1)) strings.add_value(value_t {label, context.node.occ_len()});
-        context_of.resize(strings.num_strings(), &context);
     }
 
-    strings.select(dir == LEFT ? APM_SAME_END : APM_SAME_START, max_shift, 0, APM_SPLIT_MOSTLY_COVERED, order_t {&band});
+    strings.select(string_decoder(P), dir == LEFT ? APM_SAME_END : APM_SAME_START, max_shift, 0, APM_SPLIT_MOSTLY_COVERED,
+        order_t {&band});
 
     for (const auto& selected : strings.selected()) {
-        insert_labels<counters_t>(selected_contexts, with_outer_symbols(context_of[selected.string]->node, strings, selected),
+        insert_labels<counters_t>(selected_contexts, with_outer_symbols(strings.node(selected.string), strings, selected),
             {&strings.value(selected.string).label, 1}, band);
     }
 

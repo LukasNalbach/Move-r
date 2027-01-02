@@ -292,6 +292,28 @@ The mode `locate` writes its output in one or more of these formats:
 The options `-tags`, `-no-cigar` and `-no-seq` select the contents of the SAM, BAM and PAF records, and `-bam-level`
 sets the compression level of the BAM file.
 
+#### Several queries
+
+`count` and `locate` can answer several queries with one call. The index is then loaded only once, which saves time for
+large indexes.
+
+After the index file, each query consists of its options and ends with its patterns file. The options before the index
+file apply to all queries. `-p`, `-m` and `-queries` can only be given there. Each query needs its own output files.
+
+```shell
+move-rb locate -d edit genome.fa.move-rb-locate -k 1 -bed k1.bed reads.fq -k 2 -bed k2.bed reads.fq
+move-rb locate -queries queries.txt genome.fa.move-rb-locate
+```
+
+The option `-queries <file>` reads the queries from a file with one query per line. Empty lines and lines that start with
+`#` are skipped. An argument that contains spaces is written in double quotes:
+
+```text
+# options and patterns file of each query
+-d edit -k 1 -bed k1.bed reads.fq
+-d hamming -k 3 -bam k3.bam reads.fq
+```
+
 #### Error model
 
 By default, each substitution, insertion and deletion has cost 1. `count` and `locate` report the occurrences that have

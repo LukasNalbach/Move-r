@@ -47,6 +47,7 @@
 #include <misc/files.hpp>
 #include <cli/index_cli.hpp>
 #include <cli/move_rb_cli.hpp>
+#include <cli/query_command_cli.hpp>
 #include <cli/query_cli.hpp>
 #include <move_rb/move_rb.hpp>
 
@@ -56,33 +57,29 @@ namespace {
 
 // ############################# OPTIONS #############################
 
-/** @brief the options of move-rb count and move-rb locate */
-struct query_cli_t {
-    bool locate = true; // move-rb locate (else move-rb count)
-    query_options_t options; // -p, -o, -m
+/** @brief a query of move-rb count or move-rb locate */
+struct query_t : command_query_t {
     apm_query_cli_t apm; // the options of the approximate queries (see read_apm_query_option)
     bool documents = false; // -docs (move-rb locate)
-    std::vector<std::string> options_given; // the options given, in their order (for the warning without <patterns_file>)
-    std::string path_index_file; // <index_file>
-    std::string path_patterns_file; // <patterns_file>; empty: the queries are read from stdin
-    std::ofstream output_file; // -o
-} cli;
+};
+
+bool is_locate = true; // move-rb locate (else move-rb count)
 
 /**
- * @brief prints the help of move-rb count or move-rb locate (see query_cli_t::locate)
+ * @brief prints the help of move-rb count or move-rb locate (see is_locate)
  * @param out the stream to print to
  */
 void print_help(std::ostream& out)
 {
     help_printer h(out);
-    const bool locate = cli.locate;
+    const bool locate = is_locate;
 
     if (locate) {
         h.intro("move-rb locate: locates the occurrences of patterns with at most k errors (Hamming or edit distance).",
-            "move-rb locate [options] <index_file> [<patterns_file>]");
+            "move-rb locate [options] <index_file> [[options] <patterns_file>]...");
     } else {
         h.intro("move-rb count: counts the occurrences of patterns with at most k errors (Hamming or edit distance).",
-            "move-rb count [options] <index_file> [<patterns_file>]");
+            "move-rb count [options] <index_file> [[options] <patterns_file>]...");
     }
 
     h.group("arguments");
@@ -91,6 +88,7 @@ void print_help(std::ostream& out)
     h.option("<patterns_file>", "", patterns_file_help
         + (locate ? " (with -sam or -bam, the name of a pattern becomes QNAME and its FASTQ qualities become QUAL)" : "")
         + "; without it, the queries are read from stdin (see below)");
+    print_several_queries_text(h, "index file");
 
     if (locate) {
         h.group("input");
@@ -113,6 +111,7 @@ void print_help(std::ostream& out)
     }
 
     h.group("execution");
+    print_queries_option(h);
     h.option_threads();
     h.group("measurement");
     h.option_measurement();
@@ -136,17 +135,17 @@ void print_help(std::ostream& out)
 }
 
 /**
- * @brief reads an option of move-rb count or move-rb locate
+ * @brief reads an option of a query
  * @param args the arguments, positioned after the option
- * @param option the option
+ * @param option the option, except -o
+ * @param query the query
  * @throws usage_error if the option is unknown or its value is invalid
  */
-void read_option(cli_arguments& args, const std::string& option)
+void read_option(cli_arguments& args, const std::string& option, query_t& query)
 {
-    cli.options_given.push_back(option);
-    if (read_query_option(args, option, cli.options, _option_threads | _option_output | _option_measurement)) return;
-    if (cli.locate && option == "-docs") cli.documents = true;
-    else if (!read_apm_query_option(args, option, cli.apm)) throw unknown_option(option);
+    query.apm.locate = is_locate;
+    if (is_locate && option == "-docs") query.documents = true;
+    else if (!read_apm_query_option(args, option, query.apm)) throw unknown_option(option);
 }
 
 // ############################# INTERACTIVE MODE #############################
@@ -440,22 +439,23 @@ void answer_query(const move_rb<support>& index, const std::string& line, uint64
 // ############################# RUNNING THE QUERIES #############################
 
 /**
- * @brief loads the index and runs the queries of the patterns file or of stdin
+ * @brief loads the index and runs the queries of the command or of stdin
  * @tparam support the locate support of the index
+ * @param command the command
  * @param index_file the index file, positioned at the beginning of the index
  */
 template <move_r_support support>
-void run_queries(direct_ifstream& index_file)
+void run_queries(query_command_t<query_t>& command, direct_ifstream& index_file)
 {
     using index_t = move_rb<support>;
     index_t index;
+    const std::string& path_index_file = command.path_index_file;
+    std::deque<query_t>& queries = command.queries;
     load_index_with_progress(index, index_file, "move-rb");
     index_file.close();
-    drop_from_page_cache(cli.path_index_file, true);
+    drop_from_page_cache(path_index_file, true);
 
-    if (!cli.path_patterns_file.empty()) require_apm_alphabet(cli.apm, index, cli.path_index_file);
-
-    if (cli.path_patterns_file.empty()) {
+    if (queries.empty()) {
         const auto& fwd = index.forward_index();
         run_interactive("n = " + format_number(fwd.input_size()) + ", r = " + format_number(fwd.num_bwt_runs())
             + ", index size " + format_size(index.size_in_bytes())
@@ -467,22 +467,33 @@ void run_queries(direct_ifstream& index_file)
     document_structures owned; // -docs: the documents of the records, if the index stores none
     const document_map* documents = nullptr;
 
-    if (cli.documents) {
-        documents = &query_documents(index.documents(), index.seq_data(), cli.path_index_file, owned).documents();
+    if (std::ranges::any_of(queries, &query_t::documents)) {
+        documents = &query_documents(index.documents(), index.seq_data(), path_index_file, owned).documents();
     }
 
-    const apm_query_run_t run { .options = cli.options, .output_file = cli.output_file,
-        .path_index_file = cli.path_index_file, .path_patterns_file = cli.path_patterns_file,
-        .built_with = "move-rb build in the FASTA mode",
-        .measurement_name = "move_rb_" + std::string(move_r_support_name(support)), .documents = documents };
+    auto run_of = [&](query_t& query) {
+        return apm_query_run_t { .options = command.options, .output_file = query.output_file,
+            .path_index_file = path_index_file, .path_patterns_file = query.path_patterns_file,
+            .built_with = "move-rb build in the FASTA mode",
+            .measurement_name = "move_rb_" + std::string(move_r_support_name(support)),
+            .documents = query.documents ? documents : nullptr };
+    };
+
+    for (query_t& query : queries) require_apm_support(query.apm, run_of(query), index);
     auto log_sizes = [&](std::ostream& out) { index.log_data_structure_sizes(out); };
 
-    if (!cli.locate) {
-        run_apm_count_queries(index, cli.apm, run, log_sizes);
-    } else if constexpr (index_t::supports_multiple_locate) {
-        if (apm_locate_with_cigar(cli.apm)) run_apm_locate_queries<CIGAR>(index, cli.apm, run, log_sizes);
-        else run_apm_locate_queries<NO_CIGAR>(index, cli.apm, run, log_sizes);
-    }
+    run_each_query(queries, [&](query_t& query) {
+        const apm_query_run_t run = run_of(query);
+
+        if (!is_locate) {
+            run_apm_count_queries(index, query.apm, run, log_sizes);
+        } else if constexpr (index_t::supports_multiple_locate) {
+            if (apm_locate_with_cigar(query.apm)) run_apm_locate_queries<CIGAR>(index, query.apm, run, log_sizes);
+            else run_apm_locate_queries<NO_CIGAR>(index, query.apm, run, log_sizes);
+        }
+
+        close_apm_query_files(query.apm);
+    });
 }
 
 /**
@@ -494,49 +505,40 @@ void run_queries(direct_ifstream& index_file)
  */
 int run_query(int argc, char** argv, bool locate)
 {
-    cli.locate = locate;
-    cli.apm.locate = locate;
-    cli.apm.tool = "move-rb";
+    is_locate = locate;
 
     return run_cli(argc, argv, print_help, [&] {
-        cli.apm.command_line = command_line_of("move-rb", argc, argv);
-        cli_arguments args(argc, argv);
-        while (args.at_option()) read_option(args, args.next());
-        if (args.remaining() < 1 || args.remaining() > 2)
-            throw usage_error("expected <index_file> and at most one <patterns_file>");
-        cli.path_index_file = args.next();
-        if (!args.empty()) cli.path_patterns_file = args.next();
+        query_command_t<query_t> command("move-rb", argc, argv, read_option);
 
-        if (!cli.path_patterns_file.empty()) {
-            check_apm_query_options(cli.apm);
-        } else if (!cli.options_given.empty()) {
-            std::string options;
-            for (const std::string& option : cli.options_given) options += (options.empty() ? "" : ", ") + option;
-            std::cerr << "warning: without <patterns_file>, " << (cli.options_given.size() == 1 ? "the option "
-                + options + " is ignored" : "the options " + options + " are ignored") << std::endl;
+        for (query_t& query : command.queries) {
+            query.apm.locate = locate;
+            query.apm.tool = "move-rb";
+            query.apm.command_line = query.command_line;
+            check_apm_query_options(query.apm);
         }
 
-        set_default_query_threads(cli.options);
-        direct_ifstream index_file(cli.path_index_file);
-        require_readable(index_file, cli.path_index_file);
+        if (command.queries.empty() && !command.options_given.empty()) {
+            std::cerr << "warning: without <patterns_file>, these options are ignored: " << command.ignored_options() << std::endl;
+        }
+
+        set_default_query_threads(command.options);
+        direct_ifstream index_file(command.path_index_file);
+        require_readable(index_file, command.path_index_file);
         const move_r_support support = read_move_rb_support(index_file);
 
-        if (locate && !cli.path_patterns_file.empty() && support == _count) {
-            throw std::runtime_error(cli.path_index_file + " cannot locate (it was built with -s count): locate needs -s "
+        if (locate && !command.queries.empty() && support == _count) {
+            throw std::runtime_error(command.path_index_file + " cannot locate (it was built with -s count): locate needs -s "
                 "locate-move or locate-rlzsa");
         }
 
-        if (!cli.path_patterns_file.empty()) {
-            open_output_file(cli.output_file, cli.options.path_output_file);
-            open_apm_query_files(cli.apm);
-        }
+        open_output_files(command.queries, [](const query_t& query) { return output_paths_of(query.apm); });
+        for (query_t& query : command.queries) open_apm_query_files(query.apm);
 
         const bool known = dispatch_move_rb_index(support,
-            [&]<move_r_support index_support>() { run_queries<index_support>(index_file); });
+            [&]<move_r_support index_support>() { run_queries<index_support>(command, index_file); });
 
-        if (!known) throw std::runtime_error(cli.path_index_file + " is not an index built with move-rb build");
-        close_output_file(cli.output_file, cli.options.path_output_file);
-        close_apm_query_files(cli.apm);
+        if (!known) throw std::runtime_error(command.path_index_file + " is not an index built with move-rb build");
+        if (command.options.measurement_file.is_open()) command.options.measurement_file.close();
     });
 }
 

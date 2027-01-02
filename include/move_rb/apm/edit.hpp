@@ -272,7 +272,7 @@ protected:
     using node_set_t = apm_context_set<node_t, string_key_t, string_key_hash>;
 
     // the text strings of the contexts found by a search, of whose occurrences those that are reported are selected
-    using strings_t = apm_selection<search_context_t<query_support>>;
+    using strings_t = apm_selection<node_t>;
 
     /* the final column of the matrix of a part on one path: the cells of the rows num_rows() - size() to
        num_rows() - 1, each with the context of its row and its edit distance */
@@ -598,6 +598,15 @@ protected:
      */
     void decode_matched_string(const inp_t& P, uint64_t last, inp_t& out) const;
 
+    // returns a function that decodes the matched string of a node (see apm_selection::select)
+    auto string_decoder(const inp_t& P) const
+    {
+        return [this, &P, text = inp_t()](const node_t& node) mutable -> std::span<const uint8_t> {
+            decode_matched_string(P, node.last_piece_idx(), text);
+            return text;
+        };
+    }
+
     // ############################# INTERNAL METHODS: REPORTING #############################
 
     // returns a symbol that does not occur in the text
@@ -652,15 +661,15 @@ protected:
      * @param strings the strings
      */
     template <typename word_t>
-    void add_strings(const node_set_t& contexts, const inp_t& P, uint64_t k, strings_t& strings) const;
+    void add_strings(const std::vector<node_t>& contexts, const inp_t& P, uint64_t k, strings_t& strings) const;
 
     /**
      * @brief finds the strings of the occurrences of P and selects the occurrences that are reported
      * @param P the pattern
      * @param scheme the search scheme
-     * @return the strings, which are valid until the next query of the thread
+     * @return the contexts found by the search and the strings, which refer to them and are valid until the next query of the thread
      */
-    const strings_t& select_strings(const inp_t& P, const search_scheme_t& scheme) const;
+    std::pair<std::vector<node_t>, const strings_t&> select_strings(const inp_t& P, const search_scheme_t& scheme) const;
 
     /**
      * @brief reports the selected occurrences of strings
@@ -789,8 +798,9 @@ protected:
      * @param P the pattern
      * @param scheme the search scheme (its k must be at least params.costs->max_errors())
      * @param strings the strings, of which there is none yet
+     * @return the contexts, to which the strings refer
      */
-    void select_strings_model(const inp_t& P, const search_scheme_t& scheme, strings_t& strings) const;
+    std::vector<node_t> select_strings_model(const inp_t& P, const search_scheme_t& scheme, strings_t& strings) const;
 
     /**
      * @brief adds the string of each context to strings if P has a valid alignment against it

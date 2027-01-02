@@ -294,7 +294,7 @@ auto apm_edit<idx_t, query_support>::align_string(align_matrices_t<word_t>& matr
 
 template <typename idx_t, query_support_t query_support>
 template <typename word_t>
-void apm_edit<idx_t, query_support>::add_strings(const node_set_t& contexts, const inp_t& P, uint64_t k, strings_t& strings) const
+void apm_edit<idx_t, query_support>::add_strings(const std::vector<node_t>& contexts, const inp_t& P, uint64_t k, strings_t& strings) const
 {
     static thread_local align_matrices_t<word_t> matrices;
     set_align_matrices(matrices, P);
@@ -303,24 +303,24 @@ void apm_edit<idx_t, query_support>::add_strings(const node_set_t& contexts, con
     for (const node_t& node : contexts) {
         decode_matched_string(P, node.last_piece_idx(), text);
         const auto [err, first, len] = align_string(matrices, P, text, k);
-        if (err <= k) strings.add(node.ctx, text, first, len, err * cost_of_error());
+        if (err <= k) strings.add(node, first, len, err * cost_of_error());
     }
 }
 
 template <typename idx_t, query_support_t query_support>
-auto apm_edit<idx_t, query_support>::select_strings(const inp_t& P, const search_scheme_t& scheme) const -> const strings_t&
+auto apm_edit<idx_t, query_support>::select_strings(const inp_t& P, const search_scheme_t& scheme) const
+    -> std::pair<std::vector<node_t>, const strings_t&>
 {
     static thread_local strings_t strings;
     strings.clear(symbol_not_in_text());
-    if (P.empty()) return strings;
-    if (_params.costs != nullptr && !_params.costs->is_uniform(scheme.k)) { select_strings_model(P, scheme, strings); return strings; }
-    const node_set_t contexts = search(P, scheme);
-
+    if (P.empty()) return {std::vector<node_t>(), strings};
+    if (_params.costs != nullptr && !_params.costs->is_uniform(scheme.k)) return {select_strings_model(P, scheme, strings), strings};
+    std::vector<node_t> contexts = std::move(search(P, scheme).contexts());
     with_edit_distance_word(scheme.k, [&]<typename word_t>() { add_strings<word_t>(contexts, P, scheme.k, strings); });
     require_storable_string_indices(strings.num_strings());
     // for every alignment with at most k errors, an occurrence of a string that starts at most k positions away has at most as many errors
-    strings.select(APM_OVERLAP, scheme.k + 1);
-    return strings;
+    strings.select(string_decoder(P), APM_OVERLAP, scheme.k + 1);
+    return {std::move(contexts), strings};
 }
 
 template <typename idx_t, query_support_t query_support>
@@ -341,8 +341,8 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::report_strings(con
     };
 
     auto report_occurrence = [&](uint32_t x, uint64_t pos) {
-        if constexpr (mode == CIGAR) report({pos, strings.string(x).size(), num_errors[x], cigar_idx[x]});
-        else                         report({pos, strings.string(x).size(), num_errors[x]});
+        if constexpr (mode == CIGAR) report({pos, strings.length(x), num_errors[x], cigar_idx[x]});
+        else                         report({pos, strings.length(x), num_errors[x]});
     };
 
     for (const auto& selected : strings.selected()) align_once(selected.string);
@@ -676,17 +676,19 @@ std::vector<cigar_t<uint8_t>> apm_edit<idx_t, query_support>::locate(const inp_t
     require_storable_occurrence_length(P.size() + scheme.k);
     _piece_owner = this;
     if (costs == nullptr && scheme.k == 0) return this->template locate_exact<mode>(P, report);
-    const strings_t& strings = select_strings(P, scheme);
+    const auto contexts_and_strings = select_strings(P, scheme);
+    const strings_t& strings = contexts_and_strings.second;
+    auto decode = string_decoder(P);
 
     return report_strings<mode>(strings, [&](uint32_t x, cigar_t<uint8_t>* cigar) -> uint64_t {
         // the search with an error model discards the cheapest alignment of a string only for a string with at most the same cost that
         // starts at most max_end_shift positions away (see select_strings_model)
         if (costs != nullptr && (cigar != nullptr || strings.may_have_better_value(x))) {
-            return costs->align_reusing(strings.string(x), cigar, 0, APM_WHOLE_WINDOW).first;
+            return costs->align_reusing(strings.string(x, decode(strings.node(x))), cigar, 0, APM_WHOLE_WINDOW).first;
         }
 
         if (cigar != nullptr) {
-            *cigar = std::get<2>(edit_cigar_prefix(P, P.size(), strings.string(x), strings.string(x).size(), scheme.k));
+            *cigar = std::get<2>(edit_cigar_prefix(P, P.size(), strings.string(x, decode(strings.node(x))), strings.length(x), scheme.k));
         }
 
         return strings.value(x);
@@ -700,7 +702,8 @@ std::vector<uint64_t> apm_edit<idx_t, query_support>::count_histogram(const inp_
     require_storable_occurrence_length(P.size() + scheme.k);
     std::vector<uint64_t> histogram(scheme.k + 1, 0);
     if (scheme.k == 0) { histogram[0] = this->count_exact(P); return histogram; }
-    const strings_t& strings = select_strings(P, scheme);
+    const auto contexts_and_strings = select_strings(P, scheme);
+    const strings_t& strings = contexts_and_strings.second;
     for (const auto& selected : strings.selected()) histogram[strings.value(selected.string)] += selected.ctx.num_occ();
     for (const auto& selected : strings.selected_at_start()) histogram[strings.value(selected.string)]++;
     return histogram;
